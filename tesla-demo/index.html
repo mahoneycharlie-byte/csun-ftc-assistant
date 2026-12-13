@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Tesla Support Assistant: unofficial concept demo</title>
+<style>
+  :root{--fg:#111;--muted:#555;--line:#e4e6ea;--bg:#fff;--accent:#0b6bcb}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{display:flex;flex-direction:column;height:100dvh;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+  header{flex:0 0 auto;padding:8px 14px;border-bottom:1px solid var(--line);background:#f6f7f9}
+  h1{font-size:16px;margin:0 0 2px}
+  .note{font-size:12px;line-height:1.35;color:var(--muted);margin:0}
+
+  /* orb stage: big and centered on the landing, smaller once a conversation is going */
+  #stage{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px 18px 6px;background:linear-gradient(#fff,#f3f6fa);overflow-y:auto;transition:flex-grow .4s}
+  #orbwrap{position:relative;flex:0 0 auto;width:min(68vw,280px);height:min(68vw,280px);transition:width .45s ease,height .45s ease}
+  #orb{width:100%;height:100%;display:block}
+  #talk{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.92);color:#111;font-weight:600;font-size:16px;padding:11px 20px 11px 14px;border-radius:999px;box-shadow:0 2px 14px rgba(0,0,0,.18);white-space:nowrap;backdrop-filter:blur(4px)}
+  #talk svg{width:26px;height:26px;padding:5px;border-radius:50%;background:#111;fill:#fff}
+  #talk:active{transform:translate(-50%,-50%) scale(.97)}
+  #status{font-size:13px;color:var(--muted);height:18px;margin-top:2px;display:none}
+
+  #intro{flex:0 0 auto;width:100%;max-width:420px;text-align:center;margin-top:14px;transition:opacity .45s ease}
+  #intro h2{font-size:22px;line-height:1.25;margin:0 0 8px;font-weight:600}
+  #intro p{font-size:15px;line-height:1.45;color:#333;margin:0 auto 14px;max-width:340px}
+  #chips{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+  .chip{background:#fff;border:1px solid #d5dae1;border-radius:999px;padding:8px 13px;font-size:14px;color:#222;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+  .chip:active{background:#eef1f5}
+
+  #log{display:none;flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 14px;flex-direction:column;gap:8px;-webkit-overflow-scrolling:touch}
+  .msg{max-width:88%;padding:8px 11px;border-radius:14px;font-size:15px;line-height:1.4;word-wrap:break-word;overflow-wrap:anywhere}
+  .agent{align-self:flex-start;background:#eef1f5;border-bottom-left-radius:4px}
+  .user{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+  .msg a{color:inherit;font-weight:600;text-decoration:underline}
+  .agent a{color:var(--accent)}
+  .sys{align-self:center;font-size:12px;color:var(--muted)}
+
+  #bar{flex:0 0 auto;display:flex;gap:8px;align-items:center;padding:8px 10px calc(8px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:#fff}
+  #text{flex:1 1 auto;min-width:0;font-size:16px;padding:10px 12px;border:1px solid #cfd4db;border-radius:20px;outline:none}
+  #text:focus{border-color:var(--accent)}
+  button{font:inherit;border:0;border-radius:20px;padding:10px 14px;cursor:pointer}
+  #send{background:#e8ebf0;color:var(--fg)}
+  #attach{flex:0 0 auto;width:40px;height:40px;padding:0;display:flex;align-items:center;justify-content:center;background:#e8ebf0;color:#333;border-radius:50%}
+  #attach:active{background:#d9dee6}
+  .vh{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+  #attnote{flex:0 0 auto;font-size:11px;line-height:1.3;color:var(--muted);text-align:center;padding:3px 12px 0;background:#fff}
+  .msg.attach{display:flex;flex-direction:column;gap:6px;max-width:80%}
+  .msg.attach .athumb{max-width:100%;max-height:150px;border-radius:8px;object-fit:contain;background:#fff}
+  .msg.attach .arow{display:flex;align-items:center;gap:8px}
+  .msg.attach .aext{flex:0 0 auto;font-size:10px;font-weight:700;letter-spacing:.04em;background:#fff;color:var(--accent);border-radius:5px;padding:3px 5px}
+  .msg.attach .at{min-width:0}.msg.attach .at b{display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.msg.attach small{display:block;font-size:12px;opacity:.9}
+  .msg.attach.failed{background:#b3261e}
+  body.dragging #log,body.dragging #stage{outline:3px dashed var(--accent);outline-offset:-6px}
+  #call{display:none;background:#111;color:#fff;font-weight:600;white-space:nowrap}
+  #call.live{background:#c62828}
+  button:disabled{opacity:.5}
+
+  /* downloads: transcript buttons + file chips */
+  #duplex{display:none;gap:8px;justify-content:center;align-items:center;margin-top:6px;font-size:12px;color:var(--muted)}
+  body.live #duplex{display:flex}
+  #duplex button{background:#fff;border:1px solid #d5dae1;border-radius:999px;padding:5px 11px;font-size:12px;color:#222}
+  #lvl{display:none;width:54px;height:8px;border-radius:4px;background:#e4e6ea;overflow:hidden;align-self:center}
+  #lvl.on{display:inline-block}
+  #lvl i{display:block;height:100%;width:0;background:#9aa5b1;transition:width .05s linear}
+  #lvl.hot i{background:#16a34a}
+  #stopbtn{display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(122px + env(safe-area-inset-bottom));z-index:60;background:#c62828;color:#fff;font-weight:700;font-size:17px;padding:14px 26px;border-radius:999px;border:0;box-shadow:0 4px 18px rgba(0,0,0,.35);touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;white-space:nowrap}
+  #stopbtn:active{transform:translateX(-50%) scale(.97)}
+  body.live.botsay #stopbtn{display:block}
+  #dlrow{display:none;gap:8px;justify-content:center;align-items:center;margin-top:6px;font-size:13px}
+  body.has-msgs #dlrow{display:flex}
+  #dlrow button{background:#fff;border:1px solid #d5dae1;border-radius:999px;padding:6px 12px;font-size:13px;color:#222}
+  #dlrow button:active{background:#eef1f5}
+  .files{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+  .msg a.file{display:flex;align-items:center;gap:8px;text-decoration:none;font-weight:500;background:#fff;color:#111;border:1px solid #d5dae1;border-radius:10px;padding:7px 9px;max-width:100%}
+  .msg a.file .ext{flex:0 0 auto;font-size:10px;font-weight:700;letter-spacing:.04em;background:#0b6bcb;color:#fff;border-radius:5px;padding:3px 5px}
+  .msg a.file .fn{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+  .msg a.thumb{display:block;border:1px solid #d5dae1;border-radius:10px;overflow:hidden;background:#fff;line-height:0}
+  .msg a.thumb img{width:100%;max-height:220px;object-fit:contain;display:block}
+  .msg a.file .dl{flex:0 0 auto;color:#0b6bcb;font-size:16px}
+
+  /* video player, document and generated-image cards */
+  .msg.card{width:100%;max-width:92%}
+  .video{background:#fff;border:1px solid #d5dae1;border-radius:12px;overflow:hidden}
+  .vplay{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:0;padding:0;background:#1b2430 center/cover no-repeat;position:relative}
+  .vplay .tri{position:absolute;left:50%;top:50%;width:58px;height:58px;margin:-29px 0 0 -29px;border-radius:50%;background:rgba(0,0,0,.62)}
+  .vplay .tri::after{content:"";position:absolute;left:23px;top:17px;border-left:19px solid #fff;border-top:12px solid transparent;border-bottom:12px solid transparent}
+  .video iframe{display:block;width:100%;aspect-ratio:16/9;border:0}
+  .vmeta{display:flex;flex-direction:column;gap:3px;padding:8px 10px}
+  .vmeta .vt{font-size:13px;font-weight:600;line-height:1.3}
+  .msg .vmeta a.vopen{font-size:12px;font-weight:500;color:var(--accent)}
+  .doc,.gen{background:#fff;border:1px solid #d5dae1;border-radius:12px;padding:10px}
+  .dhead{display:flex;gap:10px;align-items:center}
+  .dhead .ext{flex:0 0 auto;font-size:11px;font-weight:700;background:#c62828;color:#fff;border-radius:6px;padding:5px 7px}
+  .dt b{display:block;font-size:14px;line-height:1.3}.dt small{color:var(--muted);font-size:12px}
+  .dprev{margin:8px 0;padding:8px;background:#f6f7f9;border-radius:8px;font:12px/1.4 system-ui,sans-serif;white-space:pre-wrap;max-height:110px;overflow:hidden;color:#333}
+  .dbtns{display:flex;gap:8px;margin-top:8px}
+  .msg a.dbtn{flex:1;text-align:center;text-decoration:none;font-weight:600;font-size:13px;border:1px solid #cfd4db;border-radius:999px;padding:8px 10px;color:#111;background:#fff}
+  .msg a.dbtn.primary{background:#111;color:#fff;border-color:#111}
+  .gen img{width:100%;display:block;border-radius:8px}
+  .gen .thumb{border:0;border-radius:8px}
+  .gnote{display:block;margin-top:6px;font-size:11px;color:var(--muted)}
+
+  /* conversation view */
+  body.live #stage{flex:0 0 auto;justify-content:flex-start;padding:8px 0 4px;overflow:visible}
+  body.live #orbwrap{width:min(46vw,190px);height:min(46vw,190px)}
+  body.live #talk, body.live #intro{display:none}
+  body.live #status{display:block}
+  body.live #log{display:flex}
+  body.live #call{display:inline-block}
+  body.live.ended #call{background:#111}
+
+  /* Tesla-inspired theme: black, white and red. No official logos or trademark imagery. */
+  :root{--fg:#f5f5f5;--muted:#9a9a9f;--line:#26262a;--bg:#000;--accent:#e31937}
+  body{background:#000;color:var(--fg);font-family:"Helvetica Neue",system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:.01em}
+  header{background:#000;border-bottom:1px solid var(--line);padding:10px 14px}
+  h1{font-size:15px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
+  h1::before{content:"";display:inline-block;width:18px;height:3px;background:var(--accent);margin-right:10px;vertical-align:middle}
+  .note{color:var(--muted)}
+  #stage{background:radial-gradient(ellipse at 50% 30%,#1a1a1d 0%,#000 70%)}
+  #talk{background:#fff;color:#000;box-shadow:0 2px 24px rgba(227,25,55,.35)}
+  #talk svg{background:var(--accent)}
+  #intro h2{font-weight:300;font-size:30px;letter-spacing:.02em}
+  #intro p{color:#c9c9cd}
+  .chip{background:transparent;border:1px solid #3a3a40;color:#f5f5f5;border-radius:4px;box-shadow:none}
+  .chip:active,.chip:hover{background:#17171a;border-color:var(--accent)}
+  .agent{background:#17171a;color:#f2f2f2;border:1px solid #26262a;border-radius:6px;border-bottom-left-radius:2px}
+  .agent a{color:#ff6b7f}
+  .user{background:var(--accent);border-radius:6px;border-bottom-right-radius:2px}
+  .sys{color:var(--muted)}
+  #bar{background:#000;border-top:1px solid var(--line)}
+  #text{background:#111113;color:#fff;border:1px solid #333339;border-radius:4px}
+  #text::placeholder{color:#777}
+  #text:focus{border-color:var(--accent)}
+  button{border-radius:4px}
+  #send{background:#fff;color:#000;font-weight:600}
+  #attach{background:#17171a;color:#fff;border:1px solid #333339;border-radius:50%}
+  #attach:active{background:#26262a}
+  #attnote{background:#000;color:#77777c}
+  #call{background:#fff;color:#000}
+  #call.live{background:var(--accent);color:#fff}
+  body.live.ended #call{background:#fff}
+  #duplex button,#dlrow button{background:transparent;border:1px solid #3a3a40;color:#ddd;border-radius:4px}
+  #lvl{background:#26262a}
+  .msg a.file,.msg a.thumb,.doc,.gen,.video{background:#111113;border-color:#2e2e34;color:#f2f2f2}
+  .msg a.file .ext{background:var(--accent)}
+  .msg a.file .dl{color:#ff6b7f}
+  .msg.attach .aext{background:#000;color:#ff6b7f}
+  .msg.attach .athumb{background:#000}
+  .dprev{background:#0b0b0c;color:#ccc}
+  .msg a.dbtn{background:#111113;color:#fff;border-color:#3a3a40;border-radius:4px}
+  .msg a.dbtn.primary{background:#fff;color:#000;border-color:#fff}
+  .msg .vmeta a.vopen{color:#ff6b7f}
+  #stopbtn{border-radius:4px;letter-spacing:.04em}
+  footer{flex:0 0 auto;text-align:center;font-size:11px;line-height:1.3;color:#77777c;padding:4px 10px calc(6px + env(safe-area-inset-bottom));background:#000;border-top:1px solid #151517}
+</style>
+</head>
+<body class="landing">
+<header>
+  <h1>Tesla Support Assistant: unofficial concept demo</h1>
+  <p class="note">Independent demo. It can't see accounts, orders or vehicles. Don't share VINs, payment details or passwords.</p>
+</header>
+<div id="stage">
+  <div id="orbwrap">
+    <canvas id="orb" width="560" height="560" aria-label="Assistant status orb"></canvas>
+    <button id="talk" type="button" aria-label="Tap to talk">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+      Tap to talk
+    </button>
+  </div>
+  <div id="status" aria-live="polite"></div>
+  <div id="duplex"><button id="hp" type="button" aria-pressed="false"></button><span id="lvl" title="What the page hears from your mic while the bot talks" aria-hidden="true"><i></i></span></div>
+  <div id="dlrow"><button id="dlmd" type="button">Download transcript</button><button id="newchat" type="button" title="Clear this chat from this device">New chat</button><button id="newchat" type="button" title="Clear this chat from this device">New chat</button><button id="dltxt" type="button" title="Plain text, links shown in parentheses">.txt</button></div>
+  <section id="intro">
+    <h2>Support, simplified.</h2>
+    <p>Ask about charging, service, the app, delivery or Autopilot and FSD. For anything account-specific, use the Tesla app or tesla.com/support.</p>
+    <div id="chips">
+      <button class="chip" type="button">How do I schedule service?</button>
+      <button class="chip" type="button">Supercharger vs home charging</button>
+      <button class="chip" type="button">When will my car be delivered?</button>
+      <button class="chip" type="button">What does FSD do?</button>
+    </div>
+  </section>
+</div>
+<div id="log" role="log" aria-live="polite"></div>
+<button id="stopbtn" type="button" aria-label="Stop talking and let me speak">Stop / Tap to interrupt</button>
+<div id="attnote">Images and PDFs are read by the assistant; other files are read in your browser. Please don't upload VINs, payment details, passwords or other personal information.</div>
+<div id="bar">
+  <button id="attach" type="button" aria-label="Attach a file or photo" title="Attach a file or photo"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M16.5 6.5v9.2a4.5 4.5 0 0 1-9 0V6.2a3 3 0 0 1 6 0v9.1a1.5 1.5 0 0 1-3 0V7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <input id="file" class="vh" type="file" multiple tabindex="-1" aria-hidden="true">
+  <input id="text" type="text" placeholder="Type a message" autocomplete="off" enterkeyhint="send" aria-label="Message">
+  <button id="send" type="button">Send</button>
+  <button id="call" type="button">End call</button>
+</div>
+<footer>Not affiliated with or endorsed by Tesla, Inc.</footer>
+<script type="module" src="app.js?v=20261213t3"></script>
+</body>
+</html>
