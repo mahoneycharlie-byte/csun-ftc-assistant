@@ -1,6 +1,6 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213c";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -226,22 +226,27 @@ let conv = null, mode = "idle", status = "disconnected", lastTyped = { text: "",
 // Evidence (conv_1101...): the bot's own speech came back through the mic as user turns and cut the bot off mid-sentence.
 // Default is half-duplex: the mic is muted while the bot speaks. "Headphones" mode allows talking over the bot.
 let talkOver = false; try { talkOver = localStorage.getItem("ftc_talkover") === "1"; } catch (e) {}
-let bargeIn = false, holdTimer = null, holdUntil = 0;
+let bargeIn = false, micMuted = null, lastBotAudio = 0; const HOLD_MS = 1600;
 const hpBtn = document.getElementById("hp"), bargeBtn = document.getElementById("barge");
 function paintHp() { if (hpBtn) { hpBtn.textContent = talkOver ? "Headphones mode: on" : "Using headphones? Let me talk over it"; hpBtn.setAttribute("aria-pressed", String(talkOver)); } }
 function syncMic() {
   if (!conv || conv.type !== "voice" || !conv.setMicMuted) return;
+  let out = 0; try { out = conv.getOutputVolume() || 0; } catch (e) {}
   const speaking = mode === "speaking";
-  document.body.classList.toggle("speaking", speaking && !talkOver);
-  const wantMuted = !!pendingChip || (!talkOver && !bargeIn && (speaking || Date.now() < holdUntil));
-  try { conv.setMicMuted(wantMuted); } catch (e) {}
+  // any sign the bot is (still) producing audio keeps the mic closed; reopen only after HOLD_MS of real quiet
+  if (speaking || out > 0.01) lastBotAudio = Date.now();
+  const botActive = Date.now() - lastBotAudio < HOLD_MS;
+  document.body.classList.toggle("speaking", botActive && !talkOver);
+  const wantMuted = !!pendingChip || (!talkOver && !bargeIn && botActive);
+  if (wantMuted !== micMuted) { micMuted = wantMuted; try { conv.setMicMuted(wantMuted); } catch (e) {} }
 }
 function onModeForMic(m) {
-  if (m === "speaking") { bargeIn = false; clearTimeout(holdTimer); syncMic(); return; }
-  // bot stopped: keep the mic closed a moment so the tail of its own audio is not heard as the user
-  holdUntil = Date.now() + 700; syncMic();
-  clearTimeout(holdTimer); holdTimer = setTimeout(syncMic, 750);
+  if (m === "speaking") bargeIn = false;
+  lastBotAudio = Date.now(); syncMic();
 }
+// the bot's text arrives before/while its audio plays, and tool calls leave gaps between sentences: stay closed
+function botTurnStarted() { lastBotAudio = Date.now(); bargeIn = false; syncMic(); }
+setInterval(syncMic, 120);
 if (hpBtn) { paintHp(); hpBtn.addEventListener("click", () => { talkOver = !talkOver; try { localStorage.setItem("ftc_talkover", talkOver ? "1" : "0"); } catch (e) {} paintHp(); syncMic(); }); }
 if (bargeBtn) bargeBtn.addEventListener("click", () => { bargeIn = true; syncMic(); });
 
@@ -253,6 +258,7 @@ const baseOptions = () => ({
     if (!message) return;
     if (role === "user" && lastTyped.text === message && Date.now() - lastTyped.at < 5000) return; // typed text already shown
     if (role === "user") { addMsg("user", message); return; }
+    botTurnStarted();
     const s = stripAddresses(message);
     if (s.text) addMsg("agent", s.text);
     for (const [u, label] of s.cards) addCard(u, label || undefined, undefined);
@@ -265,7 +271,7 @@ const baseOptions = () => ({
     }
   },
   onStatusChange: ({ status: s }) => { status = s; setStatus(); },
-  onDisconnect: () => { document.body.classList.remove("speaking"); conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+  onDisconnect: () => { document.body.classList.remove("speaking"); micMuted = null; lastBotAudio = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
@@ -299,7 +305,7 @@ let pendingChip = null, sawSpeaking = false, chipTimer = null;
 function sendPendingChip() {
   if (!pendingChip || !conv) return;
   const q = pendingChip; pendingChip = null; clearTimeout(chipTimer);
-  try { conv.setMicMuted && conv.setMicMuted(false); } catch (e) {}
+  try { conv.setMicMuted && conv.setMicMuted(false); micMuted = false; } catch (e) {}
   lastTyped = { text: q, at: Date.now() };
   addMsg("user", q);
   try { conv.sendUserMessage(q); } catch (e) { console.warn(e); }
