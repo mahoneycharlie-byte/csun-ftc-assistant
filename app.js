@@ -1,6 +1,6 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213g";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213h";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -221,50 +221,123 @@ const clientTools = { open_url: openUrl, share_link: shareLink, create_document:
 
 // ---------- conversation ----------
 let conv = null, mode = "idle", status = "disconnected", lastTyped = { text: "", at: 0 };
+const QS = new URLSearchParams(location.search);
+const DEBUG = QS.get("debug") === "1";
+const FORCE_DUPLEX = QS.get("duplex"); // "auto" (default) | "gated" (mic closed whenever the bot talks) | "open" (headphones)
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let callStart = 0;
+const dbgLines = [];
+function dlog(msg) {
+  const t = callStart ? ((Date.now() - callStart) / 1000).toFixed(1) + "s" : "-";
+  dbgLines.push(t + " " + msg); if (dbgLines.length > 9) dbgLines.shift();
+  if (DEBUG) console.log("[ftcdbg] " + msg);
+}
 
-// ---------- echo protection ----------
-// Evidence (conv_1101...): the bot's own speech came back through the mic as user turns and cut the bot off mid-sentence.
-// Default is half-duplex: the mic is muted while the bot speaks. "Headphones" mode allows talking over the bot.
-let talkOver = false; try { talkOver = localStorage.getItem("ftc_talkover") === "1"; } catch (e) {}
-let bargeIn = false, micMuted = null, lastBotAudio = 0, mutedSince = 0; const HOLD_MS = 1600, MAX_MUTE_MS = 40000;
-const hpBtn = document.getElementById("hp"), bargeBtn = document.getElementById("barge");
+// ---------- interruption design ----------
+// Evidence (conv_1101, 3:56 AM): with the mic always open, the bot's own first words leaked back as "user" turns and cut it off (echo canceller
+// not yet adapted at the start of each speech burst). Evidence (live tests, 8:1x AM): half-duplex with a one-shot "barge" flag never let people
+// interrupt reliably: the flag was reset by every speaking/listening mode flap, and the only fallback needed a working local audio meter (iOS
+// often leaves a second AudioContext suspended/interrupted). The SDK uses WebRTC here: output.interrupt() is a no-op, the SERVER decides.
+// So: (1) the mic is closed only for the first SETTLE_MS of each bot speech burst, then open so the server's own barge-in works;
+//     (2) while closed, a local meter opens it early on ~250 ms of real voice and mutes bot playback at once (backup);
+//     (3) a big Stop button / orb tap mutes playback locally AND sends "Stop talking." as text, which stops the bot server-side without any mic;
+//     (4) if an echo turn is detected (a "user" turn that is mostly the bot's own words) the rest of the call falls back to half-duplex.
+let talkOver = FORCE_DUPLEX === "open"; try { talkOver = talkOver || localStorage.getItem("ftc_talkover") === "1"; } catch (e) {}
+let sessionGated = FORCE_DUPLEX === "gated";
+let micMuted = null, lastBotAudio = 0, lastAudioAt = 0, burstStart = 0, wasSpeaking = false, mutedSince = 0;
+let bargeUntil = 0, bargeUserMsg = false;
+const ducked = new Set(); let duckedAt = 0, duckHold = false;
+let nInterrupts = 0, nEcho = 0, nStops = 0, nVadBarge = 0;
+const agentRecent = [];
+const SETTLE_MS = 1500, QUIET_MS = 700, HOLD_AUTO = 500, HOLD_GATED = 1600, BARGE_HOLD_MS = 6000, MAX_MUTE_MS = 40000;
+const hpBtn = document.getElementById("hp"), stopBtn = document.getElementById("stopbtn");
 function paintHp() { if (hpBtn) { hpBtn.textContent = talkOver ? "Headphones mode: on" : "Using headphones? Let me talk over it"; hpBtn.setAttribute("aria-pressed", String(talkOver)); } }
+const botAudioEls = () => Array.from(document.querySelectorAll("audio"));
+function duckPlayback(hold) {
+  for (const a of botAudioEls()) { if (!a.muted) { a.muted = true; ducked.add(a); } }
+  duckedAt = Date.now(); duckHold = !!hold;
+}
+function restorePlayback(why) {
+  if (!ducked.size) return;
+  for (const a of ducked) { try { a.muted = false; } catch (e) {} }
+  ducked.clear(); dlog("playback restored (" + why + ")");
+}
+function botSpeakingNow() {
+  let out = 0; try { out = conv.getOutputVolume() || 0; } catch (e) {}
+  return mode === "speaking" || out > 0.05;
+}
 function syncMic() {
   if (!conv || conv.type !== "voice" || !conv.setMicMuted) return;
-  let out = 0; try { out = conv.getOutputVolume() || 0; } catch (e) {}
-  const speaking = mode === "speaking";
-  // any sign the bot is (still) producing audio keeps the mic closed; reopen only after HOLD_MS of real quiet
-  if (speaking || out > 0.05) lastBotAudio = Date.now();
-  let botActive = Date.now() - lastBotAudio < HOLD_MS;
-  // safety: never keep the mic closed for more than MAX_MUTE_MS in a row (a stuck mute once swallowed a whole question)
-  if (botActive && micMuted && Date.now() - mutedSince > MAX_MUTE_MS) { botActive = false; bargeIn = true; }
+  const now = Date.now();
+  const sp = botSpeakingNow();
+  if (sp) { if (!wasSpeaking && now - lastAudioAt > QUIET_MS) burstStart = now; lastAudioAt = now; lastBotAudio = now; }
+  wasSpeaking = sp;
+  const botActive = now - lastBotAudio < (sessionGated ? HOLD_GATED : HOLD_AUTO);
+  const settling = sessionGated || now - burstStart < SETTLE_MS;
+  // safety: never keep the mic closed for more than MAX_MUTE_MS in a row
+  if (botActive && micMuted && now - mutedSince > MAX_MUTE_MS) bargeUntil = now + 4000;
+  const barge = now < bargeUntil;
   document.body.classList.toggle("speaking", botActive && !talkOver);
-  const wantMuted = !!pendingChip || (!talkOver && !bargeIn && botActive);
-  if (wantMuted !== micMuted) { micMuted = wantMuted; mutedSince = wantMuted ? Date.now() : 0; try { conv.setMicMuted(wantMuted); } catch (e) {} }
-  if (!wantMuted) { // belt and braces: make sure the live mic track is really enabled
-    for (const s of openStreams) for (const t of s.getAudioTracks()) if (t.readyState === "live" && !t.enabled) { try { conv.setMicMuted(false); t.enabled = true; } catch (e) {} }
-  }
+  document.body.classList.toggle("botsay", botActive);
+  const wantMuted = !!pendingChip || (!talkOver && !barge && botActive && settling);
+  if (wantMuted !== micMuted) { micMuted = wantMuted; mutedSince = wantMuted ? now : 0; dlog("mic " + (wantMuted ? "CLOSED" : "OPEN")); try { conv.setMicMuted(wantMuted); } catch (e) { dlog("setMicMuted threw " + e); } }
+  if (ducked.size && now - duckedAt > (duckHold ? 8000 : 3000)) restorePlayback(duckHold ? "stop timeout" : "no server interruption, false alarm");
 }
-function onModeForMic(m) {
-  if (m === "speaking") bargeIn = false;
-  lastBotAudio = Date.now(); syncMic();
-}
-// the bot's text arrives before/while its audio plays, and tool calls leave gaps between sentences: stay closed
-function botTurnStarted() { lastBotAudio = Date.now(); bargeIn = false; syncMic(); }
-setInterval(syncMic, 120);
+function onModeForMic(m) { if (m === "speaking") { const now = Date.now(); if (now - lastAudioAt > QUIET_MS) burstStart = now; lastAudioAt = now; lastBotAudio = now; } syncMic(); }
+// the bot's text arrives before/while its audio plays, and tool calls leave gaps between sentences
+function botTurnStarted() { const now = Date.now(); if (now - lastAudioAt > QUIET_MS) burstStart = now; lastBotAudio = now + 2500; /* keep closed until its audio starts */ syncMic(); }
+setInterval(syncMic, 100);
 if (hpBtn) { paintHp(); hpBtn.addEventListener("click", () => { talkOver = !talkOver; try { localStorage.setItem("ftc_talkover", talkOver ? "1" : "0"); } catch (e) {} paintHp(); syncMic(); }); }
-if (bargeBtn) bargeBtn.addEventListener("click", () => { bargeIn = true; syncMic(); });
 
-// ---------- voice barge-in with sustained speech ----------
-// While the bot talks the real mic track stays disabled (so echo, coughs and bumps cannot stop it). A second, local-only copy of the
-// mic (echo-cancelled) feeds a tiny level meter. Voice clearly above the echo floor for BARGE_MS opens the mic.
-// The AudioContext is created/resumed inside user gestures (iOS keeps contexts created later suspended, which silently killed the meter).
-const BARGE_MS = 280, VAD_MS = 40, MIN_THR = 0.018, ECHO_MULT = 2.0;
-let tap = null, tapCtx = null, vadSustained = 0, vadEcho = 0.01, fakeRms = null, vadLevel = 0, vadThr = 0.03;
+// local barge-in (backup while the mic is closed): voice opens the mic early and mutes bot playback right away
+function bargeIn(src) {
+  const now = Date.now();
+  if (now < bargeUntil) return;
+  bargeUntil = now + BARGE_HOLD_MS; bargeUserMsg = false; nVadBarge++;
+  duckPlayback(false);
+  dlog("BARGE (" + src + "): mic opened, bot playback muted");
+  syncMic();
+}
+// Stop button / orb tap: works with no microphone at all
+let lastStopAt = 0;
+function stopBot(src) {
+  const now = Date.now();
+  if (now - lastStopAt < 600 || !conv) return;
+  lastStopAt = now; nStops++;
+  bargeUntil = now + 8000; bargeUserMsg = true;
+  duckPlayback(true);
+  lastTyped = { text: "Stop talking.", at: now };
+  try { conv.sendUserMessage("Stop talking."); } catch (e) { dlog("sendUserMessage threw " + e); }
+  dlog("STOP (" + src + "): playback muted, 'Stop talking.' sent, mic open");
+  syncMic();
+}
+if (stopBtn) { stopBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); stopBot("button"); }); stopBtn.addEventListener("click", () => stopBot("button-click")); }
+canvas.addEventListener("pointerdown", () => { if (document.body.classList.contains("botsay") && document.body.classList.contains("live")) stopBot("orb"); });
+
+// echo check: a "user" turn that is mostly the bot's own recent words
+function rememberAgent(text) { agentRecent.push({ text: String(text).toLowerCase(), at: Date.now() }); while (agentRecent.length > 3) agentRecent.shift(); }
+function looksLikeEcho(text) {
+  const now = Date.now();
+  if (now - lastBotAudio > 3500) return false;
+  const toks = String(text).toLowerCase().match(/[a-z']+/g) || [];
+  if (toks.length < 3) return false;
+  const pool = new Set(); for (const m of agentRecent) if (now - m.at < 90000) for (const w of (m.text.match(/[a-z']+/g) || [])) pool.add(w);
+  let hit = 0; for (const w of toks) if (pool.has(w)) hit++;
+  return hit / toks.length >= 0.6;
+}
+
+// ---------- local voice meter (backup barge-in while the mic is closed) ----------
+// The AudioContext is created/resumed inside user gestures, re-resumed whenever it is not running (iOS leaves it suspended or "interrupted"
+// after the capture session starts), rebuilt if it stays dead, and the tap is rebuilt if its level is exactly zero for 3 s.
+const BARGE_MS = 250, VAD_MS = 40, MIN_THR = 0.015, ECHO_MULT = 2.2, MIN_BAND = 0.4;
+let tap = null, tapCtx = null, vadSustained = 0, vadEcho = 0.01, fakeRms = null, vadLevel = 0, vadThr = 0.03, tapBand = 0, deadMs = 0, ctxBadMs = 0, lastResume = 0, lastRebuild = 0, lastTapRebuild = 0;
 const tapStreams = new WeakSet();
 function primeAudio() {
   try {
-    if (!tapCtx || tapCtx.state === "closed") { const Ctx = window.AudioContext || window.webkitAudioContext; if (Ctx) tapCtx = new Ctx(); }
+    if (!tapCtx || tapCtx.state === "closed") {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) { tapCtx = new Ctx(); tapCtx.onstatechange = () => { dlog("AudioContext " + (tapCtx && tapCtx.state)); if (tapCtx && tapCtx.state !== "running") tapCtx.resume().catch(() => {}); }; }
+    }
     if (tapCtx && tapCtx.state !== "running") tapCtx.resume().catch(() => {});
   } catch (e) {}
 }
@@ -280,16 +353,25 @@ function ensureTap() {
   try {
     const track = src.getAudioTracks().find((t) => t.readyState === "live").clone(); track.enabled = true;
     const stream = new MediaStream([track]); tapStreams.add(stream); openStreams.add(stream);
-    const an = tapCtx.createAnalyser(); an.fftSize = 1024; const msrc = tapCtx.createMediaStreamSource(stream); msrc.connect(an);
-    tap = { track, stream, ctx: tapCtx, an, src: msrc, buf: new Float32Array(an.fftSize) };
+    const an = tapCtx.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.3; const msrc = tapCtx.createMediaStreamSource(stream); msrc.connect(an);
+    tap = { track, stream, ctx: tapCtx, an, src: msrc, buf: new Float32Array(an.fftSize), fbuf: new Float32Array(an.frequencyBinCount) };
+    dlog("mic tap (re)built");
     return tap;
-  } catch (e) { return null; }
+  } catch (e) { dlog("tap build failed " + e); return null; }
 }
 function micLevel() {
-  if (fakeRms !== null) return fakeRms;
-  const t = ensureTap(); if (!t) return 0;
+  if (fakeRms !== null) { tapBand = 1; return fakeRms; }
+  const t = ensureTap(); if (!t) { tapBand = 0; return 0; }
   t.an.getFloatTimeDomainData(t.buf); let s = 0; for (let i = 0; i < t.buf.length; i++) s += t.buf[i] * t.buf[i];
-  return Math.sqrt(s / t.buf.length);
+  const rms = Math.sqrt(s / t.buf.length);
+  tapBand = 0;
+  if (rms > MIN_THR * 0.7) { // share of energy in the voice band (250-3500 Hz): thumps and bumps are mostly below it
+    t.an.getFloatFrequencyData(t.fbuf);
+    const binHz = t.ctx.sampleRate / t.an.fftSize; let v = 0, tot = 0;
+    for (let i = 1; i < t.fbuf.length; i++) { const p = Math.pow(10, t.fbuf[i] / 10), f = i * binHz; tot += p; if (f >= 250 && f <= 3500) v += p; }
+    tapBand = tot > 0 ? v / tot : 0;
+  }
+  return rms;
 }
 const lvlEl = document.getElementById("lvl");
 function paintLevel(active) {
@@ -301,16 +383,54 @@ function paintLevel(active) {
   lvlEl.classList.toggle("hot", vadLevel > vadThr);
 }
 function vadTick() {
-  const active = !!conv && conv.type === "voice" && !talkOver && !bargeIn && micMuted && !pendingChip;
-  if (!active) { vadSustained = 0; paintLevel(false); return; }
+  const voice = !!conv && conv.type === "voice";
+  if (!voice) { vadSustained = 0; deadMs = 0; paintLevel(false); return; }
+  const now = Date.now();
+  if (tapCtx && tapCtx.state !== "running") {
+    ctxBadMs += VAD_MS;
+    if (now - lastResume > 600) { lastResume = now; tapCtx.resume().catch(() => {}); }
+    if (ctxBadMs > 5000 && now - lastRebuild > 5000) { lastRebuild = now; ctxBadMs = 0; try { tapCtx.close(); } catch (e) {} tapCtx = null; tap = null; primeAudio(); dlog("AudioContext was stuck, rebuilt"); }
+  } else ctxBadMs = 0;
+  const gated = micMuted === true && !pendingChip && !talkOver;
   const rms = micLevel(); vadLevel = rms; vadThr = Math.max(MIN_THR, vadEcho * ECHO_MULT);
-  if (rms > vadThr) { vadSustained += VAD_MS; vadEcho = vadEcho * 0.998 + rms * 0.002; }
-  else { vadSustained = Math.max(0, vadSustained - VAD_MS); vadEcho = vadEcho * 0.97 + rms * 0.03; }
-  paintLevel(true);
-  if (vadSustained >= BARGE_MS) { vadSustained = 0; bargeIn = true; syncMic(); }
+  if (gated && rms === 0) { deadMs += VAD_MS; if (deadMs > 3000 && tap && now - lastTapRebuild > 10000) { lastTapRebuild = now; dlog("mic tap silent 3 s (" + trackInfo(tap.track) + "), rebuilding"); try { tap.src.disconnect(); tap.track.stop(); } catch (e) {} tap = null; deadMs = 0; } } else deadMs = 0;
+  const hot = rms > vadThr && tapBand >= MIN_BAND;
+  if (gated) {
+    if (hot) { vadSustained += VAD_MS; vadEcho = vadEcho * 0.998 + rms * 0.002; }
+    else { vadSustained = Math.max(0, vadSustained - VAD_MS); vadEcho = vadEcho * 0.97 + rms * 0.03; }
+    paintLevel(true);
+    if (vadSustained >= BARGE_MS) { vadSustained = 0; bargeIn("local voice " + rms.toFixed(3) + " > " + vadThr.toFixed(3)); }
+  } else {
+    vadSustained = 0; paintLevel(false);
+    if (hot && now < bargeUntil) bargeUntil = Math.max(bargeUntil, now + 2500); // keep the mic open while the person is still talking
+  }
 }
 setInterval(vadTick, VAD_MS);
-window.__vad = { level: () => micLevel(), ctxState: () => (tapCtx ? tapCtx.state : "none"), thr: () => vadThr, setRms: (v) => { fakeRms = v; }, state: () => ({ bargeIn, micMuted, vadEcho, vadSustained }) };
+const trackInfo = (t) => (t ? t.readyState + (t.enabled ? "" : " DISABLED") + (t.muted ? " MUTED" : "") : "none");
+window.__vad = { level: () => micLevel(), ctxState: () => (tapCtx ? tapCtx.state : "none"), thr: () => vadThr, setRms: (v) => { fakeRms = v; }, state: () => ({ barge: Date.now() < bargeUntil, micMuted, vadEcho, vadSustained, sessionGated }) };
+window.__dbg = () => ({ nInterrupts, nEcho, nStops, nVadBarge, sessionGated, micMuted, ducked: ducked.size, log: dbgLines.slice(-6) });
+
+// ---------- ?debug=1 on-screen panel ----------
+if (DEBUG) {
+  const p = document.createElement("div");
+  p.id = "dbg"; p.style.cssText = "position:fixed;left:3px;right:3px;top:3px;z-index:99999;font:10px/1.3 ui-monospace,Menlo,monospace;background:rgba(0,0,0,.82);color:#9f9;padding:5px 6px;border-radius:6px;white-space:pre-wrap;pointer-events:none";
+  document.body.appendChild(p);
+  setInterval(() => {
+    const now = Date.now(); let sIn = "-", sOut = "-", sMuted = "?";
+    try { if (conv && conv.type === "voice") { sIn = conv.getInputVolume().toFixed(3); sOut = conv.getOutputVolume().toFixed(3); sMuted = conv.input && conv.input.isMuted ? String(conv.input.isMuted()) : "?"; } } catch (e) {}
+    const els = botAudioEls(), sdkTracks = []; for (const s of openStreams) if (!tapStreams.has(s)) for (const t of s.getAudioTracks()) sdkTracks.push(trackInfo(t));
+    p.textContent = [
+      "v=" + ((document.querySelector("script[src^='app.js']") || {}).src || "").split("?v=")[1] + " " + (IS_IOS ? "iOS" : "non-iOS") + " duplex=" + (talkOver ? "open(headphones)" : sessionGated ? "gated" + (FORCE_DUPLEX === "gated" ? "(url)" : "(echo fallback)") : "auto"),
+      "session: " + status + " / " + mode + "  botActive=" + (now - lastBotAudio < (sessionGated ? HOLD_GATED : HOLD_AUTO) ? "Y" : "n") + " settle=" + (now - burstStart < SETTLE_MS ? "Y" : "n") + " barge=" + (now < bargeUntil ? ((bargeUntil - now) / 1000).toFixed(1) + "s" : "n"),
+      "mic gate: " + (micMuted === null ? "?" : micMuted ? "CLOSED" : "OPEN") + "  sdkMuted=" + sMuted + "  sdkIn=" + sIn + "  sdkOut=" + sOut,
+      "SDK mic track(s): " + (sdkTracks.join(" | ") || "none"),
+      "tap: ctx=" + (tapCtx ? tapCtx.state : "none") + " track=" + (tap ? trackInfo(tap.track) : "none") + " rms=" + vadLevel.toFixed(4) + " band=" + tapBand.toFixed(2) + " thr=" + vadThr.toFixed(4) + " echo=" + vadEcho.toFixed(4) + " sust=" + vadSustained + "ms dead=" + deadMs,
+      "audio els=" + els.length + " muted=" + els.map((a) => (a.muted ? "Y" : "n")).join("") + " paused=" + els.map((a) => (a.paused ? "Y" : "n")).join("") + "  ducked=" + ducked.size,
+      "counts: serverInterrupts=" + nInterrupts + " vadBarges=" + nVadBarge + " stopTaps=" + nStops + " echoTurns=" + nEcho,
+      ...dbgLines,
+    ].join("\n");
+  }, 200);
+}
 
 const baseOptions = () => ({
   agentId: AGENT_ID,
@@ -319,7 +439,13 @@ const baseOptions = () => ({
   onMessage: ({ message, role }) => {
     if (!message) return;
     if (role === "user" && lastTyped.text === message && Date.now() - lastTyped.at < 5000) return; // typed text already shown
-    if (role === "user") { addMsg("user", message); return; }
+    if (role === "user") {
+      if (looksLikeEcho(message)) { nEcho++; if (!sessionGated) { sessionGated = true; } dlog("ECHO turn ignored (" + message.slice(0, 40) + "): half-duplex for the rest of this call"); return; }
+      bargeUserMsg = true; addMsg("user", message); return;
+    }
+    if (ducked.size && duckHold) restorePlayback("new bot turn after Stop");
+    if (bargeUserMsg) { bargeUserMsg = false; bargeUntil = 0; }
+    rememberAgent(message);
     botTurnStarted();
     const s = stripAddresses(message);
     if (s.text) addMsg("agent", s.text);
@@ -332,8 +458,9 @@ const baseOptions = () => ({
       // sending happens in quietWatch() once the agent has been silent for a while
     }
   },
-  onStatusChange: ({ status: s }) => { status = s; setStatus(); },
-  onDisconnect: () => { try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); micMuted = null; lastBotAudio = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+  onInterruption: () => { nInterrupts++; dlog("server interruption event"); const n = Date.now(); if (n < bargeUntil) bargeUntil = Math.max(bargeUntil, n + 4000); if (ducked.size) setTimeout(() => restorePlayback("after server interruption"), 600); },
+  onStatusChange: ({ status: s }) => { status = s; if (s === "connected" && !callStart) callStart = Date.now(); setStatus(); },
+  onDisconnect: () => { try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); restorePlayback("call ended"); micMuted = null; lastBotAudio = 0; lastAudioAt = 0; burstStart = 0; wasSpeaking = false; bargeUntil = 0; bargeUserMsg = false; sessionGated = FORCE_DUPLEX === "gated"; callStart = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
