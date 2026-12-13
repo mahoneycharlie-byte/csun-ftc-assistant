@@ -22,7 +22,9 @@ function safeHref(raw) {
   try {
     const u = new URL(raw);
     if (u.protocol === "mailto:") return u.href;
-    if (u.protocol === "https:" && ALLOWED_HOSTS.includes(u.hostname.toLowerCase())) return u.href;
+    const host = u.hostname.toLowerCase();
+    // CSUN links only: the listed hosts plus any public *.csun.edu subdomain (search results can come from library, catalog, etc.)
+    if (u.protocol === "https:" && (ALLOWED_HOSTS.includes(host) || host.endsWith(".csun.edu"))) return u.href;
   } catch (e) {}
   return null;
 }
