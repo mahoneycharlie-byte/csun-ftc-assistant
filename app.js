@@ -84,7 +84,7 @@ const baseOptions = () => ({
     mode = m; setStatus();
     if (pendingChip) {
       if (m === "speaking") sawSpeaking = true;
-      else if (m === "listening" && sawSpeaking) setTimeout(sendPendingChip, 1200); // the agent's first turn finished, so the question can't cut off the greeting
+      // sending happens in quietWatch() once the agent has been silent for a while
     }
   },
   onStatusChange: ({ status: s }) => { status = s; setStatus(); },
@@ -122,15 +122,33 @@ let pendingChip = null, sawSpeaking = false, chipTimer = null;
 function sendPendingChip() {
   if (!pendingChip || !conv) return;
   const q = pendingChip; pendingChip = null; clearTimeout(chipTimer);
+  try { conv.setMicMuted && conv.setMicMuted(false); } catch (e) {}
   lastTyped = { text: q, at: Date.now() };
   addMsg("user", q);
   try { conv.sendUserMessage(q); } catch (e) { console.warn(e); }
+}
+// Send the chip question only after the greeting has really finished:
+// the agent has spoken, and it has then been "listening" with near-zero output volume for 1.5 s.
+function quietWatch() {
+  let quietSince = 0;
+  const iv = setInterval(() => {
+    if (!pendingChip || !conv) { clearInterval(iv); return; }
+    let out = 0; try { out = conv.getOutputVolume() || 0; } catch (e) {}
+    if (out > 0.02) sawSpeaking = true;
+    const quiet = sawSpeaking && mode === "listening" && out < 0.02;
+    if (!quiet) { quietSince = 0; return; }
+    if (!quietSince) quietSince = Date.now();
+    if (Date.now() - quietSince >= 1500) { clearInterval(iv); sendPendingChip(); }
+  }, 250);
 }
 async function askChip(q) {
   if (conv) return;
   showLive();
   pendingChip = q; sawSpeaking = false;
   const ok = await startCall();
+  if (ok && pendingChip) quietWatch();
+  // keep the mic muted until the greeting ends, so room noise can't cut off the greeting before the chip question is sent
+  if (ok && conv && conv.setMicMuted) { try { conv.setMicMuted(true); } catch (e) {} }
   if (ok && pendingChip) chipTimer = setTimeout(function fallback() { // safety net if no mode signals arrive; never send while the agent is talking
     if (mode === "speaking") chipTimer = setTimeout(fallback, 1500); else sendPendingChip();
   }, 25000);
