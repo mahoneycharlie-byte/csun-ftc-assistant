@@ -1,8 +1,8 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213j";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213j";
-import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213j";
+import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213l";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213l";
+import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213l";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -28,6 +28,8 @@ function safeHref(raw, strict) {
   try {
     const u = new URL(raw);
     if (u.protocol === "mailto:") return strict ? null : u.href;
+    // tap-to-call cards: only the two verified CSUN numbers (IT Help Center 1400, Faculty Technology Center)
+    if (u.protocol === "tel:") return !strict && /^tel:\+1(8186771400|8186773443)$/.test(u.href) ? u.href : null;
     const host = u.hostname.toLowerCase();
     if (u.protocol !== "https:") return null;
     // CSUN links: the listed hosts plus any public *.csun.edu subdomain (search results can come from library, catalog, etc.)
@@ -145,13 +147,14 @@ function openUrl(params) {
 let lastCard = { url: "", at: 0 };
 function cardHtml(href, title, kind) {
   const isMail = href.startsWith("mailto:");
+  const isTel = href.startsWith("tel:");
   const fname = isMail ? null : fileNameOf(href);
   let k = kind;
   if (k !== "image" && k !== "download" && k !== "link") k = fname && IMG_RE.test(fname) ? "image" : fname && FILE_RE.test(fname) ? "download" : "link";
   const label = esc(String(title || fname || "Link").slice(0, 90));
-  const ext = isMail ? "MAIL" : k === "link" ? "LINK" : fname && fname.includes(".") ? esc(fname.split(".").pop().toUpperCase().slice(0, 4)) : k === "image" ? "IMG" : "GET";
+  const ext = isTel ? "CALL" : isMail ? "MAIL" : k === "link" ? "LINK" : fname && fname.includes(".") ? esc(fname.split(".").pop().toUpperCase().slice(0, 4)) : k === "image" ? "IMG" : "GET";
   const thumb = k === "image" ? '<a class="thumb" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer"><img src="' + esc(href) + '" alt="' + label + '" referrerpolicy="no-referrer" onerror="this.closest(\'.thumb\').remove()"></a>' : "";
-  return thumb + '<a class="file" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer"' + (k === "download" || k === "image" ? " download" : "") + '>' +
+  return thumb + '<a class="file" href="' + esc(href) + '"' + (isTel ? "" : ' target="_blank"') + ' rel="noopener noreferrer"' + (k === "download" || k === "image" ? " download" : "") + '>' +
     '<span class="ext">' + ext + '</span><span class="fn">' + label + '</span><span class="dl" aria-hidden="true">' + (k === "link" ? "&#8599;" : "&#8681;") + "</span></a>";
 }
 async function addVideoCard(href, title) {
