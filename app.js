@@ -1,6 +1,6 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213d";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213e";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -286,13 +286,15 @@ function setStatus() {
   else statusEl.textContent = started ? "Call ended. Tap Start call to talk again, or type below." : "";
 }
 
+let nextOverrides = null;
 async function startCall() {
   callBtn.disabled = true; talkBtn.disabled = true;
   showLive();
   document.body.classList.remove("ended");
   try {
     status = "connecting"; setStatus();
-    conv = await Conversation.startSession(baseOptions());
+    const ov = nextOverrides; nextOverrides = null;
+    conv = await Conversation.startSession(ov ? { ...baseOptions(), overrides: ov } : baseOptions());
     callBtn.textContent = "End call"; callBtn.classList.add("live");
     return true;
   } catch (e) {
@@ -332,14 +334,14 @@ function quietWatch() {
 async function askChip(q) {
   if (conv) return;
   showLive();
-  pendingChip = q; sawSpeaking = false;
+  // 1) show the question straight away, 2) start the session with no spoken greeting, 3) send the question as the first turn
+  lastTyped = { text: q, at: Date.now() };
+  addMsg("user", q);
+  nextOverrides = { agent: { firstMessage: "" } };
   const ok = await startCall();
-  if (ok && pendingChip) quietWatch();
-  // keep the mic muted until the greeting ends, so room noise can't cut off the greeting before the chip question is sent
-  if (ok && conv && conv.setMicMuted) { try { conv.setMicMuted(true); } catch (e) {} }
-  if (ok && pendingChip) chipTimer = setTimeout(function fallback() { // safety net if no mode signals arrive; never send while the agent is talking
-    if (mode === "speaking") chipTimer = setTimeout(fallback, 1500); else sendPendingChip();
-  }, 25000);
+  if (!ok || !conv) return;
+  try { conv.sendUserMessage(q); } catch (e) { console.warn(e); }
+  lastBotAudio = Date.now(); syncMic();
 }
 chips.forEach((c) => c.addEventListener("click", () => askChip(c.textContent.trim())));
 async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } releaseMic(); }
