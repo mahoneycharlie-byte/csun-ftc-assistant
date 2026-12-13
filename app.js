@@ -222,6 +222,29 @@ const clientTools = { open_url: openUrl, share_link: shareLink, create_document:
 // ---------- conversation ----------
 let conv = null, mode = "idle", status = "disconnected", lastTyped = { text: "", at: 0 };
 
+// ---------- echo protection ----------
+// Evidence (conv_1101...): the bot's own speech came back through the mic as user turns and cut the bot off mid-sentence.
+// Default is half-duplex: the mic is muted while the bot speaks. "Headphones" mode allows talking over the bot.
+let talkOver = false; try { talkOver = localStorage.getItem("ftc_talkover") === "1"; } catch (e) {}
+let bargeIn = false, holdTimer = null, holdUntil = 0;
+const hpBtn = document.getElementById("hp"), bargeBtn = document.getElementById("barge");
+function paintHp() { if (hpBtn) { hpBtn.textContent = talkOver ? "Headphones mode: on" : "Using headphones? Let me talk over it"; hpBtn.setAttribute("aria-pressed", String(talkOver)); } }
+function syncMic() {
+  if (!conv || conv.type !== "voice" || !conv.setMicMuted) return;
+  const speaking = mode === "speaking";
+  document.body.classList.toggle("speaking", speaking && !talkOver);
+  const wantMuted = !!pendingChip || (!talkOver && !bargeIn && (speaking || Date.now() < holdUntil));
+  try { conv.setMicMuted(wantMuted); } catch (e) {}
+}
+function onModeForMic(m) {
+  if (m === "speaking") { bargeIn = false; clearTimeout(holdTimer); syncMic(); return; }
+  // bot stopped: keep the mic closed a moment so the tail of its own audio is not heard as the user
+  holdUntil = Date.now() + 700; syncMic();
+  clearTimeout(holdTimer); holdTimer = setTimeout(syncMic, 750);
+}
+if (hpBtn) { paintHp(); hpBtn.addEventListener("click", () => { talkOver = !talkOver; try { localStorage.setItem("ftc_talkover", talkOver ? "1" : "0"); } catch (e) {} paintHp(); syncMic(); }); }
+if (bargeBtn) bargeBtn.addEventListener("click", () => { bargeIn = true; syncMic(); });
+
 const baseOptions = () => ({
   agentId: AGENT_ID,
   dynamicVariables: { client_surface: "embed" },
@@ -235,14 +258,14 @@ const baseOptions = () => ({
     for (const [u, label] of s.cards) addCard(u, label || undefined, undefined);
   },
   onModeChange: ({ mode: m }) => {
-    mode = m; setStatus();
+    mode = m; setStatus(); onModeForMic(m);
     if (pendingChip) {
       if (m === "speaking") sawSpeaking = true;
       // sending happens in quietWatch() once the agent has been silent for a while
     }
   },
   onStatusChange: ({ status: s }) => { status = s; setStatus(); },
-  onDisconnect: () => { conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+  onDisconnect: () => { document.body.classList.remove("speaking"); conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
