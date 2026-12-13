@@ -84,7 +84,7 @@ const baseOptions = () => ({
     mode = m; setStatus();
     if (pendingChip) {
       if (m === "speaking") sawSpeaking = true;
-      else if (m === "listening" && sawSpeaking) setTimeout(sendPendingChip, 1200); // intro finished; the agent also ignores interruptions during its first message
+      else if (m === "listening" && sawSpeaking) setTimeout(sendPendingChip, 1200); // the agent's first turn finished, so the question can't cut off the greeting
     }
   },
   onStatusChange: ({ status: s }) => { status = s; setStatus(); },
@@ -131,7 +131,9 @@ async function askChip(q) {
   showLive();
   pendingChip = q; sawSpeaking = false;
   const ok = await startCall();
-  if (ok && pendingChip) chipTimer = setTimeout(sendPendingChip, 25000); // safety net if no speaking signal arrives
+  if (ok && pendingChip) chipTimer = setTimeout(function fallback() { // safety net if no mode signals arrive; never send while the agent is talking
+    if (mode === "speaking") chipTimer = setTimeout(fallback, 1500); else sendPendingChip();
+  }, 25000);
 }
 chips.forEach((c) => c.addEventListener("click", () => askChip(c.textContent.trim())));
 async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } }
