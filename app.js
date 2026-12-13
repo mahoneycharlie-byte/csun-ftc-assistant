@@ -125,7 +125,47 @@ function openUrl(params) {
   if (!w) return "The browser blocked the new tab. Tell the user to tap the link in the chat.";
   return "Opened " + href;
 }
-const clientTools = { open_url: openUrl };
+// share_link client tool: the only way the agent shows a link, download, or image. Its replies contain no URLs (they are spoken aloud).
+let lastCard = { url: "", at: 0 };
+function cardHtml(href, title, kind) {
+  const isMail = href.startsWith("mailto:");
+  const fname = isMail ? null : fileNameOf(href);
+  let k = kind;
+  if (k !== "image" && k !== "download" && k !== "link") k = fname && IMG_RE.test(fname) ? "image" : fname && FILE_RE.test(fname) ? "download" : "link";
+  const label = esc(String(title || fname || "Link").slice(0, 90));
+  const ext = isMail ? "MAIL" : k === "link" ? "LINK" : fname && fname.includes(".") ? esc(fname.split(".").pop().toUpperCase().slice(0, 4)) : k === "image" ? "IMG" : "GET";
+  const thumb = k === "image" ? '<a class="thumb" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer"><img src="' + esc(href) + '" alt="' + label + '" referrerpolicy="no-referrer" onerror="this.closest(\'.thumb\').remove()"></a>' : "";
+  return thumb + '<a class="file" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer"' + (k === "download" || k === "image" ? " download" : "") + '>' +
+    '<span class="ext">' + ext + '</span><span class="fn">' + label + '</span><span class="dl" aria-hidden="true">' + (k === "link" ? "&#8599;" : "&#8681;") + "</span></a>";
+}
+function addCard(url, title, kind) {
+  const href = safeHref(String(url || ""));
+  if (!href) return false;
+  if (lastCard.url === href && Date.now() - lastCard.at < 30000) return true; // avoid duplicates
+  lastCard = { url: href, at: Date.now() };
+  transcript.push({ role: "agent", text: "[" + String(title || href).replace(/[\[\]]/g, "") + "](" + href + ")", at: Date.now() });
+  document.body.classList.add("has-msgs");
+  const d = document.createElement("div");
+  d.className = "msg agent card";
+  d.innerHTML = '<div class="files">' + cardHtml(href, title, kind) + "</div>";
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  return true;
+}
+function shareLink(params) {
+  const ok = addCard(params && params.url, params && params.title, params && params.kind);
+  return ok ? "Shown in the chat. Now just say you put it in the chat; do not say or write any address." : "That link is not on the allowed list, so it was not shown. Describe where to find it in words instead.";
+}
+// Belt and suspenders: the agent's text is spoken aloud and must contain no addresses. If any slip through, show them as cards and strip them from the displayed text.
+function stripAddresses(text) {
+  const cards = [];
+  let t = text.replace(/\[([^\]]*)\]\(((?:https?:|mailto:)[^)\s]*)\)/gi, (_, label, u) => { cards.push([u, label]); return label; });
+  t = t.replace(/\bhttps?:\/\/[^\s)>\]]+/gi, (u) => { cards.push([u, ""]); return ""; });
+  t = t.replace(/\bwww\.[^\s)>\]]+/gi, (u) => { cards.push(["https://" + u, ""]); return ""; });
+  t = t.replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, (m) => { cards.push(["mailto:" + m, "Email"]); return ""; });
+  t = t.replace(/[ \t]+([.,;!?])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  return { text: t, cards };
+}
+const clientTools = { open_url: openUrl, share_link: shareLink };
 
 // ---------- conversation ----------
 let conv = null, mode = "idle", status = "disconnected", lastTyped = { text: "", at: 0 };
@@ -137,7 +177,10 @@ const baseOptions = () => ({
   onMessage: ({ message, role }) => {
     if (!message) return;
     if (role === "user" && lastTyped.text === message && Date.now() - lastTyped.at < 5000) return; // typed text already shown
-    addMsg(role === "user" ? "user" : "agent", message);
+    if (role === "user") { addMsg("user", message); return; }
+    const s = stripAddresses(message);
+    if (s.text) addMsg("agent", s.text);
+    for (const [u, label] of s.cards) addCard(u, label || undefined, undefined);
   },
   onModeChange: ({ mode: m }) => {
     mode = m; setStatus();
@@ -318,4 +361,4 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-window.__ftc = { renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
+window.__ftc = { stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
