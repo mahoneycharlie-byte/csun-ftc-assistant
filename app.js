@@ -1,8 +1,8 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213l";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213l";
-import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213l";
+import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213m";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213m";
+import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213m";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -22,18 +22,33 @@ function showLive() {
 
 // ---------- safe links ----------
 // Extra official/reputable hosts that may appear as written links, file chips and thumbnails (never opened automatically).
-const EXTRA_HOST_SUFFIXES = ["wikipedia.org", "wikimedia.org", "respondus.com", "instructure.com", "canvaslms.com", "zoom.us", "panopto.com", "v-cdn.net", "youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "guidde.com"];
+const EXTRA_HOST_SUFFIXES = ["wikipedia.org", "wikimedia.org", "respondus.com", "instructure.com", "canvaslms.com", "zoom.us", "panopto.com", "v-cdn.net", "youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "guidde.com", "mahoneycharlie-byte.github.io"];
+// CSUN-operated hosts outside csun.edu. live-csu-northridge.pantheonsite.io is the Pantheon host that serves csun.edu files:
+// CSUN pages link PDFs such as the "Importing Final Grades into SOLAR" guide there, and the crawled KB keeps those links.
+const CSUN_HOSTED_HOSTS = ["live-csu-northridge.pantheonsite.io", "mycsun.box.com", "mycsun.app.box.com", "csun.libapps.com", "csun.libcal.com", "csun.topdesk.net"];
 const hostMatches = (host, suf) => host === suf || host.endsWith("." + suf);
+// Clean up what the model may pass: surrounding quotes/brackets, trailing punctuation, HTML entities, and plain http on CSUN hosts (upgraded to https).
+function normalizeUrl(raw) {
+  let s = String(raw || "").trim().replace(/&amp;/g, "&");
+  const isOpen = (c) => c === '<' || c === '(' || c === '"' || c === "'" || c === '`' || /\s/.test(c);
+  const isClose = (c) => isOpen(c) || c === '>' || c === ')' || '.,;:!?'.includes(c);
+  while (s && isOpen(s[0])) s = s.slice(1);
+  while (s && isClose(s[s.length - 1])) s = s.slice(0, -1);
+  if (/^http:\/\//i.test(s)) {
+    try { const h = new URL(s).hostname.toLowerCase(); if (h === "csun.edu" || h.endsWith(".csun.edu") || CSUN_HOSTED_HOSTS.includes(h)) s = "https://" + s.slice(7); } catch (e) {}
+  }
+  return s;
+}
 function safeHref(raw, strict) {
   try {
-    const u = new URL(raw);
+    const u = new URL(normalizeUrl(raw));
     if (u.protocol === "mailto:") return strict ? null : u.href;
     // tap-to-call cards: only the two verified CSUN numbers (IT Help Center 1400, Faculty Technology Center)
     if (u.protocol === "tel:") return !strict && /^tel:\+1(8186771400|8186773443)$/.test(u.href) ? u.href : null;
     const host = u.hostname.toLowerCase();
     if (u.protocol !== "https:") return null;
     // CSUN links: the listed hosts plus any public *.csun.edu subdomain (search results can come from library, catalog, etc.)
-    if (ALLOWED_HOSTS.includes(host) || host.endsWith(".csun.edu")) return u.href;
+    if (ALLOWED_HOSTS.includes(host) || host.endsWith(".csun.edu") || CSUN_HOSTED_HOSTS.includes(host)) return u.href;
     if (!strict && EXTRA_HOST_SUFFIXES.some((s) => hostMatches(host, s))) return u.href;
   } catch (e) {}
   return null;
@@ -196,7 +211,7 @@ async function shareLink(params) {
     return okv ? "Video shown in the chat. Now just say you put it in the chat; do not say or write any address." : "That video isn't available (private, removed or blocked), so it was not shown. Don't mention a video; use another source.";
   }
   const ok = addCard(params && params.url, params && params.title, params && params.kind);
-  return ok ? "Shown in the chat. Now just say you put it in the chat; do not say or write any address." : "That link is not on the allowed list, so it was not shown. Describe where to find it in words instead.";
+  return ok ? "Shown in the chat. Now just say you put it in the chat; do not say or write any address." : "That link was not shown because it is not an allowed CSUN link. Do NOT tell the person to search for it or look it up. Instead, answer their question yourself: give the steps or describe what the page or guide covers, in words. If you have a different URL for the same topic copied from a search result or the links document (for example the CSUN web page that links to this file), you may call share_link once with that URL.";
 }
 // Belt and suspenders: the agent's text is spoken aloud and must contain no addresses. If any slip through, show them as cards and strip them from the displayed text.
 function stripAddresses(text) {
