@@ -1,8 +1,8 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213n";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213n";
-import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213n";
+import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213o";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213o";
+import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213o";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -312,12 +312,18 @@ function syncMic() {
   const barge = now < bargeUntil;
   document.body.classList.toggle("speaking", botActive && !talkOver);
   document.body.classList.toggle("botsay", botActive);
-  const wantMuted = !!pendingChip || hiddenNow || (!talkOver && !barge && botActive && settling);
+  // chip question: keep the mic closed from the tap until the bot's first spoken reply has finished, so background speech
+  // (a TV, someone nearby) can't be taken as the user's turn and hold back that reply (conv_1601, 11:45 AM: reply held ~20 s)
+  if (chipMicHold && chipReplySpoke && !sp && now - lastAudioAt > 1200) { chipMicHold = false; dlog("chip mic hold released"); }
+  if (chipMicHold && now - chipHoldStart > CHIP_HOLD_MAX_MS) { chipMicHold = false; dlog("chip mic hold timed out"); }
+  const wantMuted = !!pendingChip || chipMicHold || hiddenNow || (!talkOver && !barge && botActive && settling);
   if (wantMuted !== micMuted) { micMuted = wantMuted; mutedSince = wantMuted ? now : 0; dlog("mic " + (wantMuted ? "CLOSED" : "OPEN")); try { conv.setMicMuted(wantMuted); } catch (e) { dlog("setMicMuted threw " + e); } }
   if (ducked.size && now - duckedAt > (duckHold ? 8000 : 3000)) restorePlayback(duckHold ? "stop timeout" : "no server interruption, false alarm");
 }
 function onModeForMic(m) { if (m === "speaking") { const now = Date.now(); if (now - lastAudioAt > QUIET_MS) burstStart = now; lastAudioAt = now; lastBotAudio = now; } syncMic(); }
 // the bot's text arrives before/while its audio plays, and tool calls leave gaps between sentences
+function noteChipReplyAudio() { if (chipMicHold && botSpeakingNow()) chipReplySpoke = true; }
+setInterval(noteChipReplyAudio, 100);
 function botTurnStarted() { const now = Date.now(); if (now - lastAudioAt > QUIET_MS) burstStart = now; lastBotAudio = now + 2500; /* keep closed until its audio starts */ syncMic(); }
 setInterval(syncMic, 100);
 if (hpBtn) { paintHp(); hpBtn.addEventListener("click", () => { talkOver = !talkOver; try { localStorage.setItem("ftc_talkover", talkOver ? "1" : "0"); } catch (e) {} paintHp(); syncMic(); }); }
@@ -581,6 +587,8 @@ talkBtn.addEventListener("click", () => startCall());
 
 // ---------- example chips: start a voice call, then send the question once the spoken intro is done ----------
 let pendingChip = null, sawSpeaking = false, chipTimer = null;
+let chipMicHold = false, chipReplySpoke = false, chipHoldStart = 0;
+const CHIP_HOLD_MAX_MS = 30000;
 function sendPendingChip() {
   if (!pendingChip || !conv) return;
   const q = pendingChip; pendingChip = null; clearTimeout(chipTimer);
@@ -614,6 +622,7 @@ async function askChip(q) {
   const ok = await startCall();
   if (!ok || !conv) return;
   try { conv.sendUserMessage(q); } catch (e) { console.warn(e); }
+  chipMicHold = true; chipReplySpoke = false; chipHoldStart = Date.now();
   lastBotAudio = Date.now(); syncMic();
 }
 chips.forEach((c) => c.addEventListener("click", () => askChip(c.textContent.trim())));
