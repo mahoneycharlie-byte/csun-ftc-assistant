@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CSUN FTC Voice Assistant (demo)</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{display:flex;flex-direction:column;height:100dvh;font-family:system-ui,-apple-system,sans-serif;background:#fff;color:#111}
+  header{flex:0 0 auto;padding:10px 14px;border-bottom:1px solid #e1e1e1;background:#f6f7f9}
+  h1{font-size:16px;margin:0 0 2px}
+  .note{font-size:12px;line-height:1.35;color:#444;margin:0}
+  /* The widget fills all remaining height. In layout="page" the transcript scrolls
+     above and the message box is pinned at the bottom, so nothing covers replies. */
+  #w{flex:1 1 auto;min-height:0;position:relative}
+  elevenlabs-convai{position:absolute;inset:0;display:block}
+</style>
+</head>
+<body>
+<header>
+  <h1>CSUN FTC Voice Assistant (demo)</h1>
+  <p class="note">You are talking to an AI assistant with a synthetic voice, not a person. Conversations may be recorded. Demo only: use made-up questions and no student information.</p>
+</header>
+<div id="w">
+  <elevenlabs-convai
+    agent-id="agent_6601m9pts8mxf72t9c24gpbc22f5"
+    layout="page"
+    transcript="true"
+    text-input="true"
+    markdown-link-allowed-hosts="csun.edu,canvas.csun.edu,csun.hosted.panopto.com"></elevenlabs-convai>
+</div>
+<script src="https://unpkg.com/@elevenlabs/convai-widget-embed" async type="text/javascript"></script>
+<script src="embed.js"></script>
+</body>
+</html>
