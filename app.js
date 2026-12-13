@@ -1,6 +1,6 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213e";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213f";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -255,6 +255,43 @@ setInterval(syncMic, 120);
 if (hpBtn) { paintHp(); hpBtn.addEventListener("click", () => { talkOver = !talkOver; try { localStorage.setItem("ftc_talkover", talkOver ? "1" : "0"); } catch (e) {} paintHp(); syncMic(); }); }
 if (bargeBtn) bargeBtn.addEventListener("click", () => { bargeIn = true; syncMic(); });
 
+// ---------- voice barge-in with sustained speech ----------
+// While the bot talks the real mic track stays disabled (so echo, coughs and bumps cannot stop it). A second, local-only copy of the
+// mic (echo-cancelled) feeds a tiny level meter. Only continuous voice well above the echo floor for BARGE_MS opens the mic.
+const BARGE_MS = 450, VAD_MS = 50;
+let tap = null, vadSustained = 0, vadEcho = 0.012, fakeRms = null;
+const tapStreams = new WeakSet();
+function ensureTap() {
+  if (tap && tap.track.readyState === "live") return tap;
+  if (tap) { try { tap.ctx.close(); } catch (e) {} tap = null; }
+  let src = null;
+  for (const s of openStreams) if (!tapStreams.has(s) && s.getAudioTracks().some((t) => t.readyState === "live")) src = s;
+  if (!src) return null;
+  try {
+    const track = src.getAudioTracks().find((t) => t.readyState === "live").clone(); track.enabled = true;
+    const stream = new MediaStream([track]); tapStreams.add(stream); openStreams.add(stream);
+    const Ctx = window.AudioContext || window.webkitAudioContext; const ctx = new Ctx();
+    const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    tap = { track, stream, ctx, an, buf: new Float32Array(an.fftSize) };
+    return tap;
+  } catch (e) { return null; }
+}
+function micLevel() {
+  if (fakeRms !== null) return fakeRms;
+  const t = ensureTap(); if (!t) return 0;
+  t.an.getFloatTimeDomainData(t.buf); let s = 0; for (let i = 0; i < t.buf.length; i++) s += t.buf[i] * t.buf[i];
+  return Math.sqrt(s / t.buf.length);
+}
+function vadTick() {
+  if (!conv || conv.type !== "voice" || talkOver || bargeIn || !micMuted || pendingChip) { vadSustained = 0; return; }
+  const rms = micLevel(), thr = Math.max(0.03, vadEcho * 2.5);
+  if (rms > thr) vadSustained += VAD_MS; else { vadSustained = Math.max(0, vadSustained - 2 * VAD_MS); vadEcho = vadEcho * 0.98 + rms * 0.02; }
+  if (vadSustained >= BARGE_MS) { vadSustained = 0; bargeIn = true; syncMic(); }
+}
+setInterval(vadTick, VAD_MS);
+window.__vad = { level: () => micLevel(), setRms: (v) => { fakeRms = v; }, state: () => ({ bargeIn, micMuted, vadEcho, vadSustained }) };
+
 const baseOptions = () => ({
   agentId: AGENT_ID,
   dynamicVariables: { client_surface: "embed" },
@@ -276,7 +313,7 @@ const baseOptions = () => ({
     }
   },
   onStatusChange: ({ status: s }) => { status = s; setStatus(); },
-  onDisconnect: () => { document.body.classList.remove("speaking"); micMuted = null; lastBotAudio = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+  onDisconnect: () => { try { if (tap) tap.ctx.close(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); micMuted = null; lastBotAudio = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
