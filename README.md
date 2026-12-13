@@ -1,6 +1,6 @@
 # CSUN FTC Voice Assistant (demo)
 
-A demo web page that embeds an AI voice and text assistant for the CSUN Faculty Technology Center, built with ElevenLabs Agents.
+A demo web page that hosts an AI voice and text assistant for the CSUN Faculty Technology Center, built with ElevenLabs Agents.
 
 - It is an AI assistant, not a person, and it uses a synthetic voice.
 - Conversations may be recorded and shared with service providers.
@@ -8,4 +8,4 @@ A demo web page that embeds an AI voice and text assistant for the CSUN Faculty 
 - The agent id in index.html is public by design. No secrets are in this repo.
 - Links and contacts the assistant gives are unverified. Confirm with the FTC.
 
-Files: index.html (the page), embed.js (an open_url helper that only opens CSUN links on an allow-list).
+Files: index.html (the page: animated orb, live transcript, text input, start/end call), app.js (uses the ElevenLabs JS SDK from esm.sh; open_url only opens CSUN links on an allow-list).
