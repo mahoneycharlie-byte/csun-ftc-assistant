@@ -1,8 +1,8 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213m";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213m";
-import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213m";
+import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213n";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213n";
+import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213n";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -124,31 +124,28 @@ function addSys(text) {
   d.className = "sys"; d.textContent = text; logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
 }
 
-// ---------- transcript download (.md keeps links, .txt turns links into "text (url)") ----------
-function buildTranscript(kind) {
+// ---------- transcript download: one button, plain text, links written as "text (url)" ----------
+function buildTranscript() {
   const stamp = new Date().toLocaleString();
-  const lines = [];
-  if (kind === "md") lines.push("# CSUN FTC Assistant (demo): conversation transcript", "", "_" + stamp + "_", "");
-  else lines.push("CSUN FTC Assistant (demo): conversation transcript", stamp, "");
+  const lines = ["CSUN FTC Assistant (demo): conversation transcript", stamp, ""];
   for (const m of transcript) {
     const who = m.role === "user" ? "You" : m.role === "agent" ? "Assistant" : "Note";
-    const body = kind === "md" ? m.text : m.text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => (u.startsWith("mailto:") ? t + " (" + u.slice(7) + ")" : t + " (" + u + ")")).replace(/\*\*([^*]+)\*\*/g, "$1");
-    lines.push(kind === "md" ? "**" + who + ":** " + body : who + ": " + body, "");
+    const body = m.text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => (u.startsWith("mailto:") ? t + " (" + u.slice(7) + ")" : t + " (" + u + ")")).replace(/\*\*([^*]+)\*\*/g, "$1");
+    lines.push(who + ": " + body, "");
   }
   return lines.join("\n");
 }
-function downloadTranscript(kind) {
+function downloadTranscript() {
   if (!transcript.length) return;
-  const blob = new Blob([buildTranscript(kind)], { type: kind === "md" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8" });
+  const blob = new Blob([buildTranscript()], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   const d = new Date(), pad = (n) => String(n).padStart(2, "0");
-  link.href = url; link.download = "ftc-assistant-transcript-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + "." + kind;
+  link.href = url; link.download = "ftc-assistant-transcript-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + ".txt";
   document.body.appendChild(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
-$("dlmd").addEventListener("click", () => downloadTranscript("md"));
-$("dltxt").addEventListener("click", () => downloadTranscript("txt"));
+$("dlbtn").addEventListener("click", () => downloadTranscript());
 
 // ---------- open_url client tool (allow-listed, https only) ----------
 function openUrl(params) {
