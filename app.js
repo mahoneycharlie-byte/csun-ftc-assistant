@@ -1,5 +1,6 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -19,7 +20,7 @@ function showLive() {
 
 // ---------- safe links ----------
 // Extra official/reputable hosts that may appear as written links, file chips and thumbnails (never opened automatically).
-const EXTRA_HOST_SUFFIXES = ["wikipedia.org", "wikimedia.org", "respondus.com", "instructure.com", "canvaslms.com", "zoom.us", "panopto.com", "v-cdn.net"];
+const EXTRA_HOST_SUFFIXES = ["wikipedia.org", "wikimedia.org", "respondus.com", "instructure.com", "canvaslms.com", "zoom.us", "panopto.com", "v-cdn.net", "youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "guidde.com"];
 const hostMatches = (host, suf) => host === suf || host.endsWith("." + suf);
 function safeHref(raw, strict) {
   try {
@@ -138,9 +139,26 @@ function cardHtml(href, title, kind) {
   return thumb + '<a class="file" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer"' + (k === "download" || k === "image" ? " download" : "") + '>' +
     '<span class="ext">' + ext + '</span><span class="fn">' + label + '</span><span class="dl" aria-hidden="true">' + (k === "link" ? "&#8599;" : "&#8681;") + "</span></a>";
 }
+async function addVideoCard(href, title) {
+  const v = parseVideo(href);
+  if (!v) return false;
+  const info = await resolveVideo(v, href);
+  if (!info) return false; // private, removed or blocked
+  if (lastCard.url === href && Date.now() - lastCard.at < 30000) return true;
+  lastCard = { url: href, at: Date.now() };
+  transcript.push({ role: "agent", text: "[" + String(title || info.title || "Video").replace(/[\[\]]/g, "") + "](" + info.watchUrl + ")", at: Date.now() });
+  document.body.classList.add("has-msgs");
+  const d = document.createElement("div");
+  d.className = "msg agent card videocard";
+  d.innerHTML = videoCardHtml(v, info, title);
+  wireVideo(d);
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  return true;
+}
 function addCard(url, title, kind) {
   const href = safeHref(String(url || ""));
   if (!href) return false;
+  if (kind === "video" || parseVideo(href)) { addVideoCard(href, title); return true; }
   if (lastCard.url === href && Date.now() - lastCard.at < 30000) return true; // avoid duplicates
   lastCard = { url: href, at: Date.now() };
   transcript.push({ role: "agent", text: "[" + String(title || href).replace(/[\[\]]/g, "") + "](" + href + ")", at: Date.now() });
@@ -151,7 +169,12 @@ function addCard(url, title, kind) {
   logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
   return true;
 }
-function shareLink(params) {
+async function shareLink(params) {
+  const href = params && safeHref(String(params.url || ""));
+  if (href && (params.kind === "video" || parseVideo(href))) {
+    const okv = await addVideoCard(href, params.title);
+    return okv ? "Video shown in the chat. Now just say you put it in the chat; do not say or write any address." : "That video isn't available (private, removed or blocked), so it was not shown. Don't mention a video; use another source.";
+  }
   const ok = addCard(params && params.url, params && params.title, params && params.kind);
   return ok ? "Shown in the chat. Now just say you put it in the chat; do not say or write any address." : "That link is not on the allowed list, so it was not shown. Describe where to find it in words instead.";
 }
@@ -165,7 +188,36 @@ function stripAddresses(text) {
   t = t.replace(/[ \t]+([.,;!?])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
   return { text: t, cards };
 }
-const clientTools = { open_url: openUrl, share_link: shareLink };
+// ---------- create_document and generate_image ----------
+const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+async function createDocumentTool(params) {
+  let res;
+  try { res = await createDocument(params || {}); } catch (e) { console.warn(e); return "The document couldn't be created. Tell the person briefly and give the steps in words instead."; }
+  if (res.error) return res.error;
+  transcript.push({ role: "agent", text: "[" + res.title.replace(/[\[\]]/g, "") + " (" + res.format.toUpperCase() + " document)](" + "document: " + res.fileName + ")", at: Date.now() });
+  document.body.classList.add("has-msgs");
+  const d = document.createElement("div");
+  d.className = "msg agent card doccard";
+  const meta = [res.format.toUpperCase(), res.pages ? res.pages + (res.pages === 1 ? " page" : " pages") : null, fmtSize(res.size)].filter(Boolean).join(" · ");
+  d.innerHTML = '<div class="doc"><div class="dhead"><span class="ext">' + esc(res.format.toUpperCase()) + '</span><div class="dt"><b>' + esc(res.title) + "</b><small>" + esc(meta) + '</small></div></div>' +
+    '<pre class="dprev">' + esc(res.preview) + '</pre><div class="dbtns"><a class="dbtn primary" href="' + res.blobUrl + '" download="' + esc(res.fileName) + '">Download</a>' +
+    (res.format === "md" ? "" : '<a class="dbtn" href="' + res.blobUrl + '" target="_blank" rel="noopener">Open</a>') + "</div></div>";
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  return "The document was created and shown in the chat as a download. Just say you put it in the chat; do not say or write any address.";
+}
+async function generateImageTool(params) {
+  const res = await generateImage(params && params.prompt, params && params.aspect);
+  if (res.error) return res.error;
+  transcript.push({ role: "agent", text: "[Generated image: " + String(res.alt).slice(0, 80).replace(/[\[\]]/g, "") + "](generated image)", at: Date.now() });
+  document.body.classList.add("has-msgs");
+  const d = document.createElement("div");
+  d.className = "msg agent card gencard";
+  d.innerHTML = '<div class="gen"><a class="thumb" href="' + res.blobUrl + '" target="_blank" rel="noopener"><img src="' + res.blobUrl + '" alt="' + esc(res.alt) + '"></a>' +
+    '<div class="dbtns"><a class="dbtn primary" href="' + res.blobUrl + '" download="ftc-assistant-image.jpg">Download image</a></div><small class="gnote">AI-generated illustration</small></div>';
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  return "The image was created and shown in the chat. Just say you put it in the chat. " + res.left + " more images allowed this session.";
+}
+const clientTools = { open_url: openUrl, share_link: shareLink, create_document: createDocumentTool, generate_image: generateImageTool };
 
 // ---------- conversation ----------
 let conv = null, mode = "idle", status = "disconnected", lastTyped = { text: "", at: 0 };
@@ -361,4 +413,4 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-window.__ftc = { stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
+window.__ftc = { createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
