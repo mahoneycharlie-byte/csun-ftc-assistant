@@ -1,6 +1,7 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213h";
+import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213i";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213i";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -594,6 +595,75 @@ async function sendText() {
 }
 sendBtn.addEventListener("click", sendText);
 textEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); sendText(); } });
+
+// ---------- file attachments (paperclip, paste, drag and drop) ----------
+// Images and PDFs: ElevenLabs native file input (the agent's model reads them). Word/text files, and images/PDFs if native upload fails or
+// ?attach=local: extracted in this browser (pdf.js, mammoth, tesseract.js, lazy-loaded) and only the text is sent. This page stores nothing.
+const FORCE_LOCAL = QS.get("attach") === "local";
+const attachBtn = $("attach"), fileInput = $("file");
+if (fileInput) fileInput.accept = ACCEPT;
+async function ensureSession() {
+  if (conv) return true;
+  try { status = "connecting"; setStatus(); conv = await Conversation.startSession({ ...baseOptions(), textOnly: true }); return true; }
+  catch (e) { conv = null; status = "disconnected"; setStatus(); addSys("Could not connect. Please try again."); console.warn(e); return false; }
+}
+function addAttachCard(file, kind) {
+  const d = document.createElement("div"); d.className = "msg user attach";
+  let thumb = ""; if (kind === "image") { try { thumb = '<img class="athumb" alt="" src="' + URL.createObjectURL(file) + '">'; } catch (e) {} }
+  const ext = kind === "image" ? "IMG" : ((file.name || "").split(".").pop() || "FILE").toUpperCase().slice(0, 4);
+  d.innerHTML = thumb + '<div class="arow"><span class="aext">' + esc(ext) + '</span><div class="at"><b>' + esc(String(file.name || "file").slice(0, 80)) + '</b><small class="ast"></small></div></div>';
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight; document.body.classList.add("has-msgs");
+  transcript.push({ role: "user", text: "[Attached file: " + (file.name || "file") + "]", at: Date.now() });
+  const st = d.querySelector(".ast");
+  const set = (s) => { st.textContent = s; logEl.scrollTop = logEl.scrollHeight; };
+  return { status: (s) => { d.classList.remove("failed"); set(s); }, fail: (s) => { d.classList.add("failed"); set(s); } };
+}
+let attaching = Promise.resolve();
+function attachFiles(list) {
+  const files = Array.from(list || []).slice(0, 3);
+  for (const f of files) attaching = attaching.then(() => attachOne(f)).catch((e) => console.warn(e));
+}
+async function attachOne(file) {
+  const kind = classify(file);
+  showLive();
+  const card = addAttachCard(file, kind);
+  if (!kind) return card.fail("This file type isn't supported. Try a PDF, Word (.docx), text file or an image.");
+  if (file.size > MAX_BYTES) return card.fail("That file is over 10 MB, so it wasn't sent.");
+  if (!(await ensureSession())) return card.fail("Couldn't connect, so it wasn't sent.");
+  const question = textEl.value.trim(); textEl.value = "";
+  const sent = (msg) => { lastTyped = { text: msg, at: Date.now() }; if (question) addMsg("user", question); };
+  if ((kind === "image" || kind === "pdf") && !FORCE_LOCAL) {
+    try {
+      card.status("Uploading…");
+      const f = kind === "image" ? await downscaleImage(file) : file;
+      const { fileId } = await conv.uploadFile(f);
+      const msg = framedNative(file.name, question);
+      sent(msg); conv.sendMultimodalMessage({ text: msg, fileIds: [fileId] });
+      return card.status("Sent to the assistant");
+    } catch (e) { console.warn("native upload failed, reading it here instead", e); card.status("Reading the file here…"); }
+  }
+  try {
+    card.status("Reading file…");
+    const { text, truncated } = await extractText(file, kind, (s) => card.status(s));
+    if (!text.trim()) return card.fail("I couldn't find any text in that file.");
+    if (looksLikeStudentRecords(text) && !window.confirm("This file looks like it may contain student records or ID numbers. Please don't share student information. Send it anyway?")) return card.fail("Not sent: it looked like student records.");
+    const msg = framedText(file.name, text, truncated, question);
+    sent(msg); conv.sendUserMessage(msg);
+    card.status("Sent " + text.length.toLocaleString("en-US") + " characters" + (truncated ? " (shortened)" : ""));
+  } catch (e) { console.warn(e); card.fail("Sorry, I couldn't read that file. Try another format, or paste the text."); }
+}
+if (attachBtn && fileInput) {
+  attachBtn.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => { attachFiles(fileInput.files); fileInput.value = ""; });
+}
+document.addEventListener("paste", (e) => { const fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); attachFiles(fs); } });
+let dragDepth = 0;
+const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+document.addEventListener("dragenter", (e) => { if (hasFiles(e)) { dragDepth++; document.body.classList.add("dragging"); } });
+document.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+document.addEventListener("dragleave", (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+document.addEventListener("drop", (e) => { if (hasFiles(e)) { e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging"); attachFiles(e.dataTransfer.files); } });
+window.__attach = { attachFiles, FORCE_LOCAL };
 
 // ---------- orb ----------
 const ctx = canvas.getContext("2d");
