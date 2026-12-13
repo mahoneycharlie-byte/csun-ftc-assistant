@@ -1,7 +1,7 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213i";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213i";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213h";
+import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213h";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -77,8 +77,21 @@ function inline(s) { return esc(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</stro
 
 // ---------- transcript ----------
 const transcript = []; // {role, text, at}
+// ---------- persistence: the chat survives tab/app switches, reloads and re-opens (localStorage, 24 h) ----------
+const store = new ChatStore({ key: "ftc_chat_v1", ttlMs: 24 * 3600 * 1000 });
+const items = [];          // structured chat items, persisted: {id,t:"msg"|"card"|"video"|"doc",...}
+const seenIds = new Set();
+let restoring = false;     // true while re-rendering saved/mirrored items (no logging, no broadcast)
+const tabs = new TabSync("ftc-chat", { item: (m) => onRemoteItem(m.item), claim: () => onRemoteClaim(), clear: () => onRemoteClear() });
+function logItem(it) {
+  if (restoring) return;
+  it.id = it.id || newId(); it.at = it.at || Date.now();
+  items.push(it); seenIds.add(it.id); store.save(items); tabs.post("item", { item: it });
+}
+const hasHistory = () => items.some((i) => i.t === "msg");
 function addMsg(role, text) {
   transcript.push({ role: role === "user" ? "user" : "agent", text, at: Date.now() });
+  logItem({ t: "msg", role: role === "user" ? "user" : "agent", text });
   document.body.classList.add("has-msgs");
   const d = document.createElement("div");
   d.className = "msg " + (role === "user" ? "user" : "agent");
@@ -147,6 +160,7 @@ async function addVideoCard(href, title) {
   if (!info) return false; // private, removed or blocked
   if (lastCard.url === href && Date.now() - lastCard.at < 30000) return true;
   lastCard = { url: href, at: Date.now() };
+  logItem({ t: "video", url: href, title: String(title || info.title || "Video") });
   transcript.push({ role: "agent", text: "[" + String(title || info.title || "Video").replace(/[\[\]]/g, "") + "](" + info.watchUrl + ")", at: Date.now() });
   document.body.classList.add("has-msgs");
   const d = document.createElement("div");
@@ -162,6 +176,7 @@ function addCard(url, title, kind) {
   if (kind === "video" || parseVideo(href)) { addVideoCard(href, title); return true; }
   if (lastCard.url === href && Date.now() - lastCard.at < 30000) return true; // avoid duplicates
   lastCard = { url: href, at: Date.now() };
+  logItem({ t: "card", url: href, title: String(title || href), kind });
   transcript.push({ role: "agent", text: "[" + String(title || href).replace(/[\[\]]/g, "") + "](" + href + ")", at: Date.now() });
   document.body.classList.add("has-msgs");
   const d = document.createElement("div");
@@ -195,6 +210,7 @@ async function createDocumentTool(params) {
   let res;
   try { res = await createDocument(params || {}); } catch (e) { console.warn(e); return "The document couldn't be created. Tell the person briefly and give the steps in words instead."; }
   if (res.error) return res.error;
+  logItem({ t: "doc", title: res.title + " (" + res.format.toUpperCase() + ")" });
   transcript.push({ role: "agent", text: "[" + res.title.replace(/[\[\]]/g, "") + " (" + res.format.toUpperCase() + " document)](" + "document: " + res.fileName + ")", at: Date.now() });
   document.body.classList.add("has-msgs");
   const d = document.createElement("div");
@@ -222,123 +238,50 @@ const clientTools = { open_url: openUrl, share_link: shareLink, create_document:
 
 // ---------- conversation ----------
 let conv = null, mode = "idle", status = "disconnected", lastTyped = { text: "", at: 0 };
-const QS = new URLSearchParams(location.search);
-const DEBUG = QS.get("debug") === "1";
-const FORCE_DUPLEX = QS.get("duplex"); // "auto" (default) | "gated" (mic closed whenever the bot talks) | "open" (headphones)
-const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-let callStart = 0;
-const dbgLines = [];
-function dlog(msg) {
-  const t = callStart ? ((Date.now() - callStart) / 1000).toFixed(1) + "s" : "-";
-  dbgLines.push(t + " " + msg); if (dbgLines.length > 9) dbgLines.shift();
-  if (DEBUG) console.log("[ftcdbg] " + msg);
-}
 
-// ---------- interruption design ----------
-// Evidence (conv_1101, 3:56 AM): with the mic always open, the bot's own first words leaked back as "user" turns and cut it off (echo canceller
-// not yet adapted at the start of each speech burst). Evidence (live tests, 8:1x AM): half-duplex with a one-shot "barge" flag never let people
-// interrupt reliably: the flag was reset by every speaking/listening mode flap, and the only fallback needed a working local audio meter (iOS
-// often leaves a second AudioContext suspended/interrupted). The SDK uses WebRTC here: output.interrupt() is a no-op, the SERVER decides.
-// So: (1) the mic is closed only for the first SETTLE_MS of each bot speech burst, then open so the server's own barge-in works;
-//     (2) while closed, a local meter opens it early on ~250 ms of real voice and mutes bot playback at once (backup);
-//     (3) a big Stop button / orb tap mutes playback locally AND sends "Stop talking." as text, which stops the bot server-side without any mic;
-//     (4) if an echo turn is detected (a "user" turn that is mostly the bot's own words) the rest of the call falls back to half-duplex.
-let talkOver = FORCE_DUPLEX === "open"; try { talkOver = talkOver || localStorage.getItem("ftc_talkover") === "1"; } catch (e) {}
-let sessionGated = FORCE_DUPLEX === "gated";
-let micMuted = null, lastBotAudio = 0, lastAudioAt = 0, burstStart = 0, wasSpeaking = false, mutedSince = 0;
-let bargeUntil = 0, bargeUserMsg = false;
-const ducked = new Set(); let duckedAt = 0, duckHold = false;
-let nInterrupts = 0, nEcho = 0, nStops = 0, nVadBarge = 0;
-const agentRecent = [];
-const SETTLE_MS = 1500, QUIET_MS = 700, HOLD_AUTO = 500, HOLD_GATED = 1600, BARGE_HOLD_MS = 6000, MAX_MUTE_MS = 40000;
-const hpBtn = document.getElementById("hp"), stopBtn = document.getElementById("stopbtn");
+// ---------- echo protection ----------
+// Evidence (conv_1101...): the bot's own speech came back through the mic as user turns and cut the bot off mid-sentence.
+// Default is half-duplex: the mic is muted while the bot speaks. "Headphones" mode allows talking over the bot.
+let talkOver = false; try { talkOver = localStorage.getItem("ftc_talkover") === "1"; } catch (e) {}
+let bargeIn = false, micMuted = null, lastBotAudio = 0, mutedSince = 0; const HOLD_MS = 1600, MAX_MUTE_MS = 40000;
+const hpBtn = document.getElementById("hp"), bargeBtn = document.getElementById("barge");
 function paintHp() { if (hpBtn) { hpBtn.textContent = talkOver ? "Headphones mode: on" : "Using headphones? Let me talk over it"; hpBtn.setAttribute("aria-pressed", String(talkOver)); } }
-const botAudioEls = () => Array.from(document.querySelectorAll("audio"));
-function duckPlayback(hold) {
-  for (const a of botAudioEls()) { if (!a.muted) { a.muted = true; ducked.add(a); } }
-  duckedAt = Date.now(); duckHold = !!hold;
-}
-function restorePlayback(why) {
-  if (!ducked.size) return;
-  for (const a of ducked) { try { a.muted = false; } catch (e) {} }
-  ducked.clear(); dlog("playback restored (" + why + ")");
-}
-function botSpeakingNow() {
-  let out = 0; try { out = conv.getOutputVolume() || 0; } catch (e) {}
-  return mode === "speaking" || out > 0.05;
-}
 function syncMic() {
   if (!conv || conv.type !== "voice" || !conv.setMicMuted) return;
-  const now = Date.now();
-  const sp = botSpeakingNow();
-  if (sp) { if (!wasSpeaking && now - lastAudioAt > QUIET_MS) burstStart = now; lastAudioAt = now; lastBotAudio = now; }
-  wasSpeaking = sp;
-  const botActive = now - lastBotAudio < (sessionGated ? HOLD_GATED : HOLD_AUTO);
-  const settling = sessionGated || now - burstStart < SETTLE_MS;
-  // safety: never keep the mic closed for more than MAX_MUTE_MS in a row
-  if (botActive && micMuted && now - mutedSince > MAX_MUTE_MS) bargeUntil = now + 4000;
-  const barge = now < bargeUntil;
+  let out = 0; try { out = conv.getOutputVolume() || 0; } catch (e) {}
+  const speaking = mode === "speaking";
+  // any sign the bot is (still) producing audio keeps the mic closed; reopen only after HOLD_MS of real quiet
+  if (speaking || out > 0.05) lastBotAudio = Date.now();
+  let botActive = Date.now() - lastBotAudio < HOLD_MS;
+  // safety: never keep the mic closed for more than MAX_MUTE_MS in a row (a stuck mute once swallowed a whole question)
+  if (botActive && micMuted && Date.now() - mutedSince > MAX_MUTE_MS) { botActive = false; bargeIn = true; }
   document.body.classList.toggle("speaking", botActive && !talkOver);
-  document.body.classList.toggle("botsay", botActive);
-  const wantMuted = !!pendingChip || (!talkOver && !barge && botActive && settling);
-  if (wantMuted !== micMuted) { micMuted = wantMuted; mutedSince = wantMuted ? now : 0; dlog("mic " + (wantMuted ? "CLOSED" : "OPEN")); try { conv.setMicMuted(wantMuted); } catch (e) { dlog("setMicMuted threw " + e); } }
-  if (ducked.size && now - duckedAt > (duckHold ? 8000 : 3000)) restorePlayback(duckHold ? "stop timeout" : "no server interruption, false alarm");
+  const wantMuted = !!pendingChip || hiddenNow || (!talkOver && !bargeIn && botActive);
+  if (wantMuted !== micMuted) { micMuted = wantMuted; mutedSince = wantMuted ? Date.now() : 0; try { conv.setMicMuted(wantMuted); } catch (e) {} }
+  if (!wantMuted) { // belt and braces: make sure the live mic track is really enabled
+    for (const s of openStreams) for (const t of s.getAudioTracks()) if (t.readyState === "live" && !t.enabled) { try { conv.setMicMuted(false); t.enabled = true; } catch (e) {} }
+  }
 }
-function onModeForMic(m) { if (m === "speaking") { const now = Date.now(); if (now - lastAudioAt > QUIET_MS) burstStart = now; lastAudioAt = now; lastBotAudio = now; } syncMic(); }
-// the bot's text arrives before/while its audio plays, and tool calls leave gaps between sentences
-function botTurnStarted() { const now = Date.now(); if (now - lastAudioAt > QUIET_MS) burstStart = now; lastBotAudio = now + 2500; /* keep closed until its audio starts */ syncMic(); }
-setInterval(syncMic, 100);
+function onModeForMic(m) {
+  if (m === "speaking") bargeIn = false;
+  lastBotAudio = Date.now(); syncMic();
+}
+// the bot's text arrives before/while its audio plays, and tool calls leave gaps between sentences: stay closed
+function botTurnStarted() { lastBotAudio = Date.now(); bargeIn = false; syncMic(); }
+setInterval(syncMic, 120);
 if (hpBtn) { paintHp(); hpBtn.addEventListener("click", () => { talkOver = !talkOver; try { localStorage.setItem("ftc_talkover", talkOver ? "1" : "0"); } catch (e) {} paintHp(); syncMic(); }); }
+if (bargeBtn) bargeBtn.addEventListener("click", () => { bargeIn = true; syncMic(); });
 
-// local barge-in (backup while the mic is closed): voice opens the mic early and mutes bot playback right away
-function bargeIn(src) {
-  const now = Date.now();
-  if (now < bargeUntil) return;
-  bargeUntil = now + BARGE_HOLD_MS; bargeUserMsg = false; nVadBarge++;
-  duckPlayback(false);
-  dlog("BARGE (" + src + "): mic opened, bot playback muted");
-  syncMic();
-}
-// Stop button / orb tap: works with no microphone at all
-let lastStopAt = 0;
-function stopBot(src) {
-  const now = Date.now();
-  if (now - lastStopAt < 600 || !conv) return;
-  lastStopAt = now; nStops++;
-  bargeUntil = now + 8000; bargeUserMsg = true;
-  duckPlayback(true);
-  lastTyped = { text: "Stop talking.", at: now };
-  try { conv.sendUserMessage("Stop talking."); } catch (e) { dlog("sendUserMessage threw " + e); }
-  dlog("STOP (" + src + "): playback muted, 'Stop talking.' sent, mic open");
-  syncMic();
-}
-if (stopBtn) { stopBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); stopBot("button"); }); stopBtn.addEventListener("click", () => stopBot("button-click")); }
-canvas.addEventListener("pointerdown", () => { if (document.body.classList.contains("botsay") && document.body.classList.contains("live")) stopBot("orb"); });
-
-// echo check: a "user" turn that is mostly the bot's own recent words
-function rememberAgent(text) { agentRecent.push({ text: String(text).toLowerCase(), at: Date.now() }); while (agentRecent.length > 3) agentRecent.shift(); }
-function looksLikeEcho(text) {
-  const now = Date.now();
-  if (now - lastBotAudio > 3500) return false;
-  const toks = String(text).toLowerCase().match(/[a-z']+/g) || [];
-  if (toks.length < 3) return false;
-  const pool = new Set(); for (const m of agentRecent) if (now - m.at < 90000) for (const w of (m.text.match(/[a-z']+/g) || [])) pool.add(w);
-  let hit = 0; for (const w of toks) if (pool.has(w)) hit++;
-  return hit / toks.length >= 0.6;
-}
-
-// ---------- local voice meter (backup barge-in while the mic is closed) ----------
-// The AudioContext is created/resumed inside user gestures, re-resumed whenever it is not running (iOS leaves it suspended or "interrupted"
-// after the capture session starts), rebuilt if it stays dead, and the tap is rebuilt if its level is exactly zero for 3 s.
-const BARGE_MS = 250, VAD_MS = 40, MIN_THR = 0.015, ECHO_MULT = 2.2, MIN_BAND = 0.4;
-let tap = null, tapCtx = null, vadSustained = 0, vadEcho = 0.01, fakeRms = null, vadLevel = 0, vadThr = 0.03, tapBand = 0, deadMs = 0, ctxBadMs = 0, lastResume = 0, lastRebuild = 0, lastTapRebuild = 0;
+// ---------- voice barge-in with sustained speech ----------
+// While the bot talks the real mic track stays disabled (so echo, coughs and bumps cannot stop it). A second, local-only copy of the
+// mic (echo-cancelled) feeds a tiny level meter. Voice clearly above the echo floor for BARGE_MS opens the mic.
+// The AudioContext is created/resumed inside user gestures (iOS keeps contexts created later suspended, which silently killed the meter).
+const BARGE_MS = 280, VAD_MS = 40, MIN_THR = 0.018, ECHO_MULT = 2.0;
+let tap = null, tapCtx = null, vadSustained = 0, vadEcho = 0.01, fakeRms = null, vadLevel = 0, vadThr = 0.03;
 const tapStreams = new WeakSet();
 function primeAudio() {
   try {
-    if (!tapCtx || tapCtx.state === "closed") {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) { tapCtx = new Ctx(); tapCtx.onstatechange = () => { dlog("AudioContext " + (tapCtx && tapCtx.state)); if (tapCtx && tapCtx.state !== "running") tapCtx.resume().catch(() => {}); }; }
-    }
+    if (!tapCtx || tapCtx.state === "closed") { const Ctx = window.AudioContext || window.webkitAudioContext; if (Ctx) tapCtx = new Ctx(); }
     if (tapCtx && tapCtx.state !== "running") tapCtx.resume().catch(() => {});
   } catch (e) {}
 }
@@ -354,25 +297,16 @@ function ensureTap() {
   try {
     const track = src.getAudioTracks().find((t) => t.readyState === "live").clone(); track.enabled = true;
     const stream = new MediaStream([track]); tapStreams.add(stream); openStreams.add(stream);
-    const an = tapCtx.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.3; const msrc = tapCtx.createMediaStreamSource(stream); msrc.connect(an);
-    tap = { track, stream, ctx: tapCtx, an, src: msrc, buf: new Float32Array(an.fftSize), fbuf: new Float32Array(an.frequencyBinCount) };
-    dlog("mic tap (re)built");
+    const an = tapCtx.createAnalyser(); an.fftSize = 1024; const msrc = tapCtx.createMediaStreamSource(stream); msrc.connect(an);
+    tap = { track, stream, ctx: tapCtx, an, src: msrc, buf: new Float32Array(an.fftSize) };
     return tap;
-  } catch (e) { dlog("tap build failed " + e); return null; }
+  } catch (e) { return null; }
 }
 function micLevel() {
-  if (fakeRms !== null) { tapBand = 1; return fakeRms; }
-  const t = ensureTap(); if (!t) { tapBand = 0; return 0; }
+  if (fakeRms !== null) return fakeRms;
+  const t = ensureTap(); if (!t) return 0;
   t.an.getFloatTimeDomainData(t.buf); let s = 0; for (let i = 0; i < t.buf.length; i++) s += t.buf[i] * t.buf[i];
-  const rms = Math.sqrt(s / t.buf.length);
-  tapBand = 0;
-  if (rms > MIN_THR * 0.7) { // share of energy in the voice band (250-3500 Hz): thumps and bumps are mostly below it
-    t.an.getFloatFrequencyData(t.fbuf);
-    const binHz = t.ctx.sampleRate / t.an.fftSize; let v = 0, tot = 0;
-    for (let i = 1; i < t.fbuf.length; i++) { const p = Math.pow(10, t.fbuf[i] / 10), f = i * binHz; tot += p; if (f >= 250 && f <= 3500) v += p; }
-    tapBand = tot > 0 ? v / tot : 0;
-  }
-  return rms;
+  return Math.sqrt(s / t.buf.length);
 }
 const lvlEl = document.getElementById("lvl");
 function paintLevel(active) {
@@ -384,54 +318,63 @@ function paintLevel(active) {
   lvlEl.classList.toggle("hot", vadLevel > vadThr);
 }
 function vadTick() {
-  const voice = !!conv && conv.type === "voice";
-  if (!voice) { vadSustained = 0; deadMs = 0; paintLevel(false); return; }
-  const now = Date.now();
-  if (tapCtx && tapCtx.state !== "running") {
-    ctxBadMs += VAD_MS;
-    if (now - lastResume > 600) { lastResume = now; tapCtx.resume().catch(() => {}); }
-    if (ctxBadMs > 5000 && now - lastRebuild > 5000) { lastRebuild = now; ctxBadMs = 0; try { tapCtx.close(); } catch (e) {} tapCtx = null; tap = null; primeAudio(); dlog("AudioContext was stuck, rebuilt"); }
-  } else ctxBadMs = 0;
-  const gated = micMuted === true && !pendingChip && !talkOver;
+  const active = !!conv && conv.type === "voice" && !talkOver && !bargeIn && micMuted && !pendingChip;
+  if (!active) { vadSustained = 0; paintLevel(false); return; }
   const rms = micLevel(); vadLevel = rms; vadThr = Math.max(MIN_THR, vadEcho * ECHO_MULT);
-  if (gated && rms === 0) { deadMs += VAD_MS; if (deadMs > 3000 && tap && now - lastTapRebuild > 10000) { lastTapRebuild = now; dlog("mic tap silent 3 s (" + trackInfo(tap.track) + "), rebuilding"); try { tap.src.disconnect(); tap.track.stop(); } catch (e) {} tap = null; deadMs = 0; } } else deadMs = 0;
-  const hot = rms > vadThr && tapBand >= MIN_BAND;
-  if (gated) {
-    if (hot) { vadSustained += VAD_MS; vadEcho = vadEcho * 0.998 + rms * 0.002; }
-    else { vadSustained = Math.max(0, vadSustained - VAD_MS); vadEcho = vadEcho * 0.97 + rms * 0.03; }
-    paintLevel(true);
-    if (vadSustained >= BARGE_MS) { vadSustained = 0; bargeIn("local voice " + rms.toFixed(3) + " > " + vadThr.toFixed(3)); }
-  } else {
-    vadSustained = 0; paintLevel(false);
-    if (hot && now < bargeUntil) bargeUntil = Math.max(bargeUntil, now + 2500); // keep the mic open while the person is still talking
-  }
+  if (rms > vadThr) { vadSustained += VAD_MS; vadEcho = vadEcho * 0.998 + rms * 0.002; }
+  else { vadSustained = Math.max(0, vadSustained - VAD_MS); vadEcho = vadEcho * 0.97 + rms * 0.03; }
+  paintLevel(true);
+  if (vadSustained >= BARGE_MS) { vadSustained = 0; bargeIn = true; syncMic(); }
 }
 setInterval(vadTick, VAD_MS);
-const trackInfo = (t) => (t ? t.readyState + (t.enabled ? "" : " DISABLED") + (t.muted ? " MUTED" : "") : "none");
-window.__vad = { level: () => micLevel(), ctxState: () => (tapCtx ? tapCtx.state : "none"), thr: () => vadThr, setRms: (v) => { fakeRms = v; }, state: () => ({ barge: Date.now() < bargeUntil, micMuted, vadEcho, vadSustained, sessionGated }) };
-window.__dbg = () => ({ nInterrupts, nEcho, nStops, nVadBarge, sessionGated, micMuted, ducked: ducked.size, log: dbgLines.slice(-6) });
+window.__vad = { level: () => micLevel(), ctxState: () => (tapCtx ? tapCtx.state : "none"), thr: () => vadThr, setRms: (v) => { fakeRms = v; }, state: () => ({ bargeIn, micMuted, vadEcho, vadSustained }) };
 
-// ---------- ?debug=1 on-screen panel ----------
-if (DEBUG) {
-  const p = document.createElement("div");
-  p.id = "dbg"; p.style.cssText = "position:fixed;left:3px;right:3px;top:3px;z-index:99999;font:10px/1.3 ui-monospace,Menlo,monospace;background:rgba(0,0,0,.82);color:#9f9;padding:5px 6px;border-radius:6px;white-space:pre-wrap;pointer-events:none";
-  document.body.appendChild(p);
-  setInterval(() => {
-    const now = Date.now(); let sIn = "-", sOut = "-", sMuted = "?";
-    try { if (conv && conv.type === "voice") { sIn = conv.getInputVolume().toFixed(3); sOut = conv.getOutputVolume().toFixed(3); sMuted = conv.input && conv.input.isMuted ? String(conv.input.isMuted()) : "?"; } } catch (e) {}
-    const els = botAudioEls(), sdkTracks = []; for (const s of openStreams) if (!tapStreams.has(s)) for (const t of s.getAudioTracks()) sdkTracks.push(trackInfo(t));
-    p.textContent = [
-      "v=" + ((document.querySelector("script[src^='app.js']") || {}).src || "").split("?v=")[1] + " " + (IS_IOS ? "iOS" : "non-iOS") + " duplex=" + (talkOver ? "open(headphones)" : sessionGated ? "gated" + (FORCE_DUPLEX === "gated" ? "(url)" : "(echo fallback)") : "auto"),
-      "session: " + status + " / " + mode + "  botActive=" + (now - lastBotAudio < (sessionGated ? HOLD_GATED : HOLD_AUTO) ? "Y" : "n") + " settle=" + (now - burstStart < SETTLE_MS ? "Y" : "n") + " barge=" + (now < bargeUntil ? ((bargeUntil - now) / 1000).toFixed(1) + "s" : "n"),
-      "mic gate: " + (micMuted === null ? "?" : micMuted ? "CLOSED" : "OPEN") + "  sdkMuted=" + sMuted + "  sdkIn=" + sIn + "  sdkOut=" + sOut,
-      "SDK mic track(s): " + (sdkTracks.join(" | ") || "none"),
-      "tap: ctx=" + (tapCtx ? tapCtx.state : "none") + " track=" + (tap ? trackInfo(tap.track) : "none") + " rms=" + vadLevel.toFixed(4) + " band=" + tapBand.toFixed(2) + " thr=" + vadThr.toFixed(4) + " echo=" + vadEcho.toFixed(4) + " sust=" + vadSustained + "ms dead=" + deadMs,
-      "audio els=" + els.length + " muted=" + els.map((a) => (a.muted ? "Y" : "n")).join("") + " paused=" + els.map((a) => (a.paused ? "Y" : "n")).join("") + "  ducked=" + ducked.size,
-      "counts: serverInterrupts=" + nInterrupts + " vadBarges=" + nVadBarge + " stopTaps=" + nStops + " echoTurns=" + nEcho,
-      ...dbgLines,
-    ].join("\n");
-  }, 200);
+function renderItem(it) {
+  lastCard = { url: "", at: 0 };
+  if (it.t === "msg") addMsg(it.role, it.text);
+  else if (it.t === "card") addCard(it.url, it.title, it.kind);
+  else if (it.t === "video") addVideoCard(it.url, it.title);
+  else if (it.t === "doc") addSys("Earlier document: " + it.title + " (the download is not kept after a reload; ask for it again if needed)");
 }
+function restoreChat() {
+  const s = store.load();
+  if (!s || !s.items.length) return false;
+  restoring = true;
+  for (const it of s.items) { items.push(it); seenIds.add(it.id); renderItem(it); }
+  restoring = false;
+  showLive();
+  addSys("Welcome back. Your chat is restored from this device (kept for 24 hours). Keep typing, or tap Start call to talk. New chat clears it.");
+  setStatus();
+  return true;
+}
+function onRemoteItem(it) {
+  if (!it || seenIds.has(it.id)) return;
+  restoring = true; items.push(it); seenIds.add(it.id); showLive(); renderItem(it); restoring = false;
+}
+function resetChatLocal() {
+  items.length = 0; seenIds.clear(); transcript.length = 0; logEl.innerHTML = ""; lastCard = { url: "", at: 0 };
+  document.body.classList.remove("has-msgs"); lastTyped = { text: "", at: 0 };
+  needsReconnect = null; backToLanding();
+}
+function onRemoteClear() { suppressReconnect = true; if (conv) endCall(); resetChatLocal(); }
+// Only one tab holds the live session: a tab that starts a session claims it; the previous holder steps down and keeps mirroring.
+function onRemoteClaim() {
+  claimedElsewhere = true; needsReconnect = null;
+  if (conv) { suppressReconnect = true; addSys("This chat is now continuing in another tab. Send a message here to bring it back."); endCall(); }
+}
+async function newChat() {
+  suppressReconnect = true; if (conv) await endCall();
+  store.clear(); tabs.post("clear"); resetChatLocal();
+}
+// After any session starts: hand the new session the earlier conversation so it continues instead of restarting.
+function afterSessionStart(c, pendingUser) {
+  claimedElsewhere = false; needsReconnect = null; tabs.post("claim");
+  let list = items;
+  if (pendingUser) { const last = items[items.length - 1]; if (last && last.t === "msg" && last.role === "user" && last.text === pendingUser) list = items.slice(0, -1); }
+  if (!list.some((i) => i.t === "msg")) return;
+  try { c.sendContextualUpdate(buildResumeContext(list)); } catch (e) { console.warn(e); }
+}
+let needsReconnect = null, suppressReconnect = false, claimedElsewhere = false, pausedByHide = false, endingForPageHide = false;
 
 const baseOptions = () => ({
   agentId: AGENT_ID,
@@ -440,13 +383,7 @@ const baseOptions = () => ({
   onMessage: ({ message, role }) => {
     if (!message) return;
     if (role === "user" && lastTyped.text === message && Date.now() - lastTyped.at < 5000) return; // typed text already shown
-    if (role === "user") {
-      if (looksLikeEcho(message)) { nEcho++; if (!sessionGated) { sessionGated = true; } dlog("ECHO turn ignored (" + message.slice(0, 40) + "): half-duplex for the rest of this call"); return; }
-      bargeUserMsg = true; addMsg("user", message); return;
-    }
-    if (ducked.size && duckHold) restorePlayback("new bot turn after Stop");
-    if (bargeUserMsg) { bargeUserMsg = false; bargeUntil = 0; }
-    rememberAgent(message);
+    if (role === "user") { addMsg("user", message); return; }
     botTurnStarted();
     const s = stripAddresses(message);
     if (s.text) addMsg("agent", s.text);
@@ -459,27 +396,34 @@ const baseOptions = () => ({
       // sending happens in quietWatch() once the agent has been silent for a while
     }
   },
-  onInterruption: () => { nInterrupts++; dlog("server interruption event"); const n = Date.now(); if (n < bargeUntil) bargeUntil = Math.max(bargeUntil, n + 4000); if (ducked.size) setTimeout(() => restorePlayback("after server interruption"), 600); },
-  onStatusChange: ({ status: s }) => { status = s; if (s === "connected" && !callStart) callStart = Date.now(); setStatus(); },
-  onDisconnect: () => { try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); restorePlayback("call ended"); micMuted = null; lastBotAudio = 0; lastAudioAt = 0; burstStart = 0; wasSpeaking = false; bargeUntil = 0; bargeUserMsg = false; sessionGated = FORCE_DUPLEX === "gated"; callStart = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+  onStatusChange: ({ status: s }) => { status = s; setStatus(); },
+  onDisconnect: () => {
+    const wasVoice = !!conv && conv.type === "voice";
+    const expected = suppressReconnect; suppressReconnect = false;
+    if (!expected && !userEnded) { needsReconnect = { voice: wasVoice, why: pausedByHide ? "hidden" : endingForPageHide ? "pagehide" : "dropped" }; }
+    userEnded = false; pausedByHide = false; endingForPageHide = false;
+    try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); micMuted = null; lastBotAudio = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
 function setStatus() {
   if (status === "connecting") statusEl.textContent = "Connecting…";
   else if (status === "connected") statusEl.textContent = conv && conv.type === "voice" ? (mode === "speaking" ? "Speaking…" : "Listening…") : "Chat connected";
-  else statusEl.textContent = started ? "Call ended. Tap Start call to talk again, or type below." : "";
+  else statusEl.textContent = started ? "Not connected. Type to continue, or tap Start call to talk." : "";
 }
 
-let nextOverrides = null;
+let nextOverrides = null, userEnded = false;
+let startPending = null;
 async function startCall() {
   callBtn.disabled = true; talkBtn.disabled = true;
   showLive();
   document.body.classList.remove("ended");
   try {
     status = "connecting"; setStatus();
-    const ov = nextOverrides; nextOverrides = null;
+    let ov = nextOverrides; nextOverrides = null;
+    if (!ov && hasHistory()) ov = { agent: { firstMessage: "" } }; // resuming: no second greeting
     conv = await Conversation.startSession(ov ? { ...baseOptions(), overrides: ov } : baseOptions());
+    afterSessionStart(conv, startPending); startPending = null; setStatus();
     callBtn.textContent = "End call"; callBtn.classList.add("live");
     return true;
   } catch (e) {
@@ -523,6 +467,7 @@ async function askChip(q) {
   lastTyped = { text: q, at: Date.now() };
   addMsg("user", q);
   nextOverrides = { agent: { firstMessage: "" } };
+  startPending = q;
   const ok = await startCall();
   if (!ok || !conv) return;
   try { conv.sendUserMessage(q); } catch (e) { console.warn(e); }
@@ -543,26 +488,46 @@ function releaseMic() {
   openStreams.clear();
 }
 
-// ---------- end the call when the page goes away (phone sleeps, tab hidden, page closed) ----------
-const HIDE_GRACE_MS = 12000;
-let hideTimer = null, endedByHide = false;
-async function endForHide() {
-  clearTimeout(hideTimer); hideTimer = null;
-  if (!conv) { releaseMic(); return; }
-  endedByHide = true; pendingChip = null; clearTimeout(chipTimer);
+// ---------- tab hidden / app backgrounded / page closed ----------
+// The session is NOT ended when the tab is hidden. While hidden the mic is closed (privacy, no stray noise). After HIDE_PAUSE_MS hidden the
+// session is paused to save the line; the chat stays, and it reconnects (with the earlier conversation as context) when the person returns.
+// If the connection drops anyway (iOS suspends the mic/WebRTC in the background), the same reconnect path runs.
+const HIDE_PAUSE_MS = 180000;
+let hideTimer = null, hiddenNow = document.visibilityState === "hidden", lastAutoTry = 0;
+async function pauseForHide() {
+  hideTimer = null;
+  if (!conv) return;
+  pausedByHide = true; pendingChip = null; clearTimeout(chipTimer);
   await endCall();
+}
+async function maybeResume() {
+  if (hiddenNow || claimedElsewhere || !started) return;
+  if (conv && status === "disconnected") { suppressReconnect = false; try { await conv.endSession(); } catch (e) {} }
+  if (conv || !needsReconnect) return;
+  if (Date.now() - lastAutoTry < 6000) return; lastAutoTry = Date.now();
+  const nr = needsReconnect;
+  if (nr.voice) {
+    const ok = await startCall(); // voice again, no greeting, context handed over
+    if (!ok) { needsReconnect = null; addSys("Voice could not restart. Type to continue, or tap Start call."); }
+  } else {
+    addSys("Reconnected quietly in the background; just keep typing."); needsReconnect = null; // text sessions start on the next message
+  }
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
-    if (conv && !hideTimer) hideTimer = setTimeout(endForHide, HIDE_GRACE_MS);
+    hiddenNow = true; syncMic();
+    if (conv && !hideTimer) hideTimer = setTimeout(pauseForHide, HIDE_PAUSE_MS);
   } else {
-    clearTimeout(hideTimer); hideTimer = null;
-    if (endedByHide) { endedByHide = false; backToLanding(); }
+    hiddenNow = false; clearTimeout(hideTimer); hideTimer = null; syncMic();
+    maybeResume();
   }
 });
-window.addEventListener("pagehide", () => { endedByHide = !!conv; endForHide(); });
-document.addEventListener("freeze", () => { endedByHide = !!conv; endForHide(); });
-window.addEventListener("pageshow", (e) => { if (endedByHide || e.persisted) { endedByHide = false; if (!conv) backToLanding(); } });
+window.addEventListener("online", () => maybeResume());
+document.addEventListener("resume", () => maybeResume());
+// The page is really going away (close, reload, navigate): hang up so the mic and the line are released. The chat is already saved.
+window.addEventListener("pagehide", () => { if (conv) { endingForPageHide = true; endCall(); } else releaseMic(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) { hiddenNow = false; maybeResume(); } });
+window.addEventListener("storage", (e) => { if (e.key === "ftc_chat_v1" && e.newValue === null && items.length) onRemoteClear(); });
 // Back to the "Tap to talk" start screen (the transcript is kept and can still be downloaded).
 function backToLanding() {
   if (conv) return;
@@ -572,7 +537,11 @@ function backToLanding() {
   statusEl.textContent = "";
   callBtn.textContent = "Start call"; callBtn.classList.remove("live");
 }
-callBtn.addEventListener("click", () => { if (conv) endCall(); else { document.body.classList.remove("ended"); startCall(); } });
+callBtn.addEventListener("click", async () => {
+  if (conv && conv.type === "voice") { userEnded = true; endCall(); return; }
+  if (conv) { suppressReconnect = true; await endCall(); } // a text-only session: swap it for voice
+  document.body.classList.remove("ended"); startCall();
+});
 
 async function sendText() {
   const t = textEl.value.trim();
@@ -584,7 +553,8 @@ async function sendText() {
   try {
     if (!conv) {
       status = "connecting"; setStatus();
-      conv = await Conversation.startSession({ ...baseOptions(), textOnly: true });
+      conv = await Conversation.startSession({ ...baseOptions(), textOnly: true, overrides: { agent: { firstMessage: "" } } });
+      afterSessionStart(conv, t);
     }
     conv.sendUserMessage(t);
   } catch (e) {
@@ -596,74 +566,9 @@ async function sendText() {
 sendBtn.addEventListener("click", sendText);
 textEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); sendText(); } });
 
-// ---------- file attachments (paperclip, paste, drag and drop) ----------
-// Images and PDFs: ElevenLabs native file input (the agent's model reads them). Word/text files, and images/PDFs if native upload fails or
-// ?attach=local: extracted in this browser (pdf.js, mammoth, tesseract.js, lazy-loaded) and only the text is sent. This page stores nothing.
-const FORCE_LOCAL = QS.get("attach") === "local";
-const attachBtn = $("attach"), fileInput = $("file");
-if (fileInput) fileInput.accept = ACCEPT;
-async function ensureSession() {
-  if (conv) return true;
-  try { status = "connecting"; setStatus(); conv = await Conversation.startSession({ ...baseOptions(), textOnly: true }); return true; }
-  catch (e) { conv = null; status = "disconnected"; setStatus(); addSys("Could not connect. Please try again."); console.warn(e); return false; }
-}
-function addAttachCard(file, kind) {
-  const d = document.createElement("div"); d.className = "msg user attach";
-  let thumb = ""; if (kind === "image") { try { thumb = '<img class="athumb" alt="" src="' + URL.createObjectURL(file) + '">'; } catch (e) {} }
-  const ext = kind === "image" ? "IMG" : ((file.name || "").split(".").pop() || "FILE").toUpperCase().slice(0, 4);
-  d.innerHTML = thumb + '<div class="arow"><span class="aext">' + esc(ext) + '</span><div class="at"><b>' + esc(String(file.name || "file").slice(0, 80)) + '</b><small class="ast"></small></div></div>';
-  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight; document.body.classList.add("has-msgs");
-  transcript.push({ role: "user", text: "[Attached file: " + (file.name || "file") + "]", at: Date.now() });
-  const st = d.querySelector(".ast");
-  const set = (s) => { st.textContent = s; logEl.scrollTop = logEl.scrollHeight; };
-  return { status: (s) => { d.classList.remove("failed"); set(s); }, fail: (s) => { d.classList.add("failed"); set(s); } };
-}
-let attaching = Promise.resolve();
-function attachFiles(list) {
-  const files = Array.from(list || []).slice(0, 3);
-  for (const f of files) attaching = attaching.then(() => attachOne(f)).catch((e) => console.warn(e));
-}
-async function attachOne(file) {
-  const kind = classify(file);
-  showLive();
-  const card = addAttachCard(file, kind);
-  if (!kind) return card.fail("This file type isn't supported. Try a PDF, Word (.docx), text file or an image.");
-  if (file.size > MAX_BYTES) return card.fail("That file is over 10 MB, so it wasn't sent.");
-  if (!(await ensureSession())) return card.fail("Couldn't connect, so it wasn't sent.");
-  const question = textEl.value.trim(); textEl.value = "";
-  const sent = (msg) => { lastTyped = { text: msg, at: Date.now() }; if (question) addMsg("user", question); };
-  if ((kind === "image" || kind === "pdf") && !FORCE_LOCAL) {
-    try {
-      card.status("Uploading…");
-      const f = kind === "image" ? await downscaleImage(file) : file;
-      const { fileId } = await conv.uploadFile(f);
-      const msg = framedNative(file.name, question);
-      sent(msg); conv.sendMultimodalMessage({ text: msg, fileIds: [fileId] });
-      return card.status("Sent to the assistant");
-    } catch (e) { console.warn("native upload failed, reading it here instead", e); card.status("Reading the file here…"); }
-  }
-  try {
-    card.status("Reading file…");
-    const { text, truncated } = await extractText(file, kind, (s) => card.status(s));
-    if (!text.trim()) return card.fail("I couldn't find any text in that file.");
-    if (looksLikeStudentRecords(text) && !window.confirm("This file looks like it may contain student records or ID numbers. Please don't share student information. Send it anyway?")) return card.fail("Not sent: it looked like student records.");
-    const msg = framedText(file.name, text, truncated, question);
-    sent(msg); conv.sendUserMessage(msg);
-    card.status("Sent " + text.length.toLocaleString("en-US") + " characters" + (truncated ? " (shortened)" : ""));
-  } catch (e) { console.warn(e); card.fail("Sorry, I couldn't read that file. Try another format, or paste the text."); }
-}
-if (attachBtn && fileInput) {
-  attachBtn.addEventListener("click", () => fileInput.click());
-  fileInput.addEventListener("change", () => { attachFiles(fileInput.files); fileInput.value = ""; });
-}
-document.addEventListener("paste", (e) => { const fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); attachFiles(fs); } });
-let dragDepth = 0;
-const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
-document.addEventListener("dragenter", (e) => { if (hasFiles(e)) { dragDepth++; document.body.classList.add("dragging"); } });
-document.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
-document.addEventListener("dragleave", (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
-document.addEventListener("drop", (e) => { if (hasFiles(e)) { e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging"); attachFiles(e.dataTransfer.files); } });
-window.__attach = { attachFiles, FORCE_LOCAL };
+const newBtn = document.getElementById("newchat");
+if (newBtn) newBtn.addEventListener("click", () => { if (items.length && !confirm("Clear this chat from this device?")) return; newChat(); });
+restoreChat();
 
 // ---------- orb ----------
 const ctx = canvas.getContext("2d");
@@ -703,4 +608,4 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-window.__ftc = { createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
+window.__ftc = { items: () => items, store, tabs, newChat, restoreChat, maybeResume, pauseForHide, get needsReconnect() { return needsReconnect; }, createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
