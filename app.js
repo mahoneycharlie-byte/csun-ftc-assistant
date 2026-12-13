@@ -1,6 +1,6 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213c";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213d";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -226,7 +226,7 @@ let conv = null, mode = "idle", status = "disconnected", lastTyped = { text: "",
 // Evidence (conv_1101...): the bot's own speech came back through the mic as user turns and cut the bot off mid-sentence.
 // Default is half-duplex: the mic is muted while the bot speaks. "Headphones" mode allows talking over the bot.
 let talkOver = false; try { talkOver = localStorage.getItem("ftc_talkover") === "1"; } catch (e) {}
-let bargeIn = false, micMuted = null, lastBotAudio = 0; const HOLD_MS = 1600;
+let bargeIn = false, micMuted = null, lastBotAudio = 0, mutedSince = 0; const HOLD_MS = 1600, MAX_MUTE_MS = 40000;
 const hpBtn = document.getElementById("hp"), bargeBtn = document.getElementById("barge");
 function paintHp() { if (hpBtn) { hpBtn.textContent = talkOver ? "Headphones mode: on" : "Using headphones? Let me talk over it"; hpBtn.setAttribute("aria-pressed", String(talkOver)); } }
 function syncMic() {
@@ -234,11 +234,16 @@ function syncMic() {
   let out = 0; try { out = conv.getOutputVolume() || 0; } catch (e) {}
   const speaking = mode === "speaking";
   // any sign the bot is (still) producing audio keeps the mic closed; reopen only after HOLD_MS of real quiet
-  if (speaking || out > 0.01) lastBotAudio = Date.now();
-  const botActive = Date.now() - lastBotAudio < HOLD_MS;
+  if (speaking || out > 0.05) lastBotAudio = Date.now();
+  let botActive = Date.now() - lastBotAudio < HOLD_MS;
+  // safety: never keep the mic closed for more than MAX_MUTE_MS in a row (a stuck mute once swallowed a whole question)
+  if (botActive && micMuted && Date.now() - mutedSince > MAX_MUTE_MS) { botActive = false; bargeIn = true; }
   document.body.classList.toggle("speaking", botActive && !talkOver);
   const wantMuted = !!pendingChip || (!talkOver && !bargeIn && botActive);
-  if (wantMuted !== micMuted) { micMuted = wantMuted; try { conv.setMicMuted(wantMuted); } catch (e) {} }
+  if (wantMuted !== micMuted) { micMuted = wantMuted; mutedSince = wantMuted ? Date.now() : 0; try { conv.setMicMuted(wantMuted); } catch (e) {} }
+  if (!wantMuted) { // belt and braces: make sure the live mic track is really enabled
+    for (const s of openStreams) for (const t of s.getAudioTracks()) if (t.readyState === "live" && !t.enabled) { try { conv.setMicMuted(false); t.enabled = true; } catch (e) {} }
+  }
 }
 function onModeForMic(m) {
   if (m === "speaking") bargeIn = false;
@@ -305,7 +310,7 @@ let pendingChip = null, sawSpeaking = false, chipTimer = null;
 function sendPendingChip() {
   if (!pendingChip || !conv) return;
   const q = pendingChip; pendingChip = null; clearTimeout(chipTimer);
-  try { conv.setMicMuted && conv.setMicMuted(false); micMuted = false; } catch (e) {}
+  try { conv.setMicMuted && conv.setMicMuted(false); micMuted = false; mutedSince = 0; } catch (e) {}
   lastTyped = { text: q, at: Date.now() };
   addMsg("user", q);
   try { conv.sendUserMessage(q); } catch (e) { console.warn(e); }
