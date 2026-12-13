@@ -1,6 +1,6 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213f";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213g";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -257,23 +257,31 @@ if (bargeBtn) bargeBtn.addEventListener("click", () => { bargeIn = true; syncMic
 
 // ---------- voice barge-in with sustained speech ----------
 // While the bot talks the real mic track stays disabled (so echo, coughs and bumps cannot stop it). A second, local-only copy of the
-// mic (echo-cancelled) feeds a tiny level meter. Only continuous voice well above the echo floor for BARGE_MS opens the mic.
-const BARGE_MS = 450, VAD_MS = 50;
-let tap = null, vadSustained = 0, vadEcho = 0.012, fakeRms = null;
+// mic (echo-cancelled) feeds a tiny level meter. Voice clearly above the echo floor for BARGE_MS opens the mic.
+// The AudioContext is created/resumed inside user gestures (iOS keeps contexts created later suspended, which silently killed the meter).
+const BARGE_MS = 280, VAD_MS = 40, MIN_THR = 0.018, ECHO_MULT = 2.0;
+let tap = null, tapCtx = null, vadSustained = 0, vadEcho = 0.01, fakeRms = null, vadLevel = 0, vadThr = 0.03;
 const tapStreams = new WeakSet();
+function primeAudio() {
+  try {
+    if (!tapCtx || tapCtx.state === "closed") { const Ctx = window.AudioContext || window.webkitAudioContext; if (Ctx) tapCtx = new Ctx(); }
+    if (tapCtx && tapCtx.state !== "running") tapCtx.resume().catch(() => {});
+  } catch (e) {}
+}
+["pointerdown", "touchstart", "touchend", "click", "keydown"].forEach((ev) => document.addEventListener(ev, primeAudio, { capture: true, passive: true }));
 function ensureTap() {
-  if (tap && tap.track.readyState === "live") return tap;
-  if (tap) { try { tap.ctx.close(); } catch (e) {} tap = null; }
+  primeAudio();
+  if (tap && tap.track.readyState === "live" && tap.ctx === tapCtx) return tap;
+  if (tap) { try { tap.src.disconnect(); } catch (e) {} tap = null; }
+  if (!tapCtx) return null;
   let src = null;
   for (const s of openStreams) if (!tapStreams.has(s) && s.getAudioTracks().some((t) => t.readyState === "live")) src = s;
   if (!src) return null;
   try {
     const track = src.getAudioTracks().find((t) => t.readyState === "live").clone(); track.enabled = true;
     const stream = new MediaStream([track]); tapStreams.add(stream); openStreams.add(stream);
-    const Ctx = window.AudioContext || window.webkitAudioContext; const ctx = new Ctx();
-    const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
-    tap = { track, stream, ctx, an, buf: new Float32Array(an.fftSize) };
+    const an = tapCtx.createAnalyser(); an.fftSize = 1024; const msrc = tapCtx.createMediaStreamSource(stream); msrc.connect(an);
+    tap = { track, stream, ctx: tapCtx, an, src: msrc, buf: new Float32Array(an.fftSize) };
     return tap;
   } catch (e) { return null; }
 }
@@ -283,14 +291,26 @@ function micLevel() {
   t.an.getFloatTimeDomainData(t.buf); let s = 0; for (let i = 0; i < t.buf.length; i++) s += t.buf[i] * t.buf[i];
   return Math.sqrt(s / t.buf.length);
 }
+const lvlEl = document.getElementById("lvl");
+function paintLevel(active) {
+  if (!lvlEl) return;
+  lvlEl.classList.toggle("on", active);
+  if (!active) return;
+  const f = Math.min(1, vadLevel / (vadThr * 2)); // full bar = twice the interrupt threshold
+  lvlEl.firstElementChild.style.width = Math.round(f * 100) + "%";
+  lvlEl.classList.toggle("hot", vadLevel > vadThr);
+}
 function vadTick() {
-  if (!conv || conv.type !== "voice" || talkOver || bargeIn || !micMuted || pendingChip) { vadSustained = 0; return; }
-  const rms = micLevel(), thr = Math.max(0.03, vadEcho * 2.5);
-  if (rms > thr) vadSustained += VAD_MS; else { vadSustained = Math.max(0, vadSustained - 2 * VAD_MS); vadEcho = vadEcho * 0.98 + rms * 0.02; }
+  const active = !!conv && conv.type === "voice" && !talkOver && !bargeIn && micMuted && !pendingChip;
+  if (!active) { vadSustained = 0; paintLevel(false); return; }
+  const rms = micLevel(); vadLevel = rms; vadThr = Math.max(MIN_THR, vadEcho * ECHO_MULT);
+  if (rms > vadThr) { vadSustained += VAD_MS; vadEcho = vadEcho * 0.998 + rms * 0.002; }
+  else { vadSustained = Math.max(0, vadSustained - VAD_MS); vadEcho = vadEcho * 0.97 + rms * 0.03; }
+  paintLevel(true);
   if (vadSustained >= BARGE_MS) { vadSustained = 0; bargeIn = true; syncMic(); }
 }
 setInterval(vadTick, VAD_MS);
-window.__vad = { level: () => micLevel(), setRms: (v) => { fakeRms = v; }, state: () => ({ bargeIn, micMuted, vadEcho, vadSustained }) };
+window.__vad = { level: () => micLevel(), ctxState: () => (tapCtx ? tapCtx.state : "none"), thr: () => vadThr, setRms: (v) => { fakeRms = v; }, state: () => ({ bargeIn, micMuted, vadEcho, vadSustained }) };
 
 const baseOptions = () => ({
   agentId: AGENT_ID,
@@ -313,7 +333,7 @@ const baseOptions = () => ({
     }
   },
   onStatusChange: ({ status: s }) => { status = s; setStatus(); },
-  onDisconnect: () => { try { if (tap) tap.ctx.close(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); micMuted = null; lastBotAudio = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+  onDisconnect: () => { try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); micMuted = null; lastBotAudio = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
