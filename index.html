@@ -46,6 +46,19 @@
   #call.live{background:#c62828}
   button:disabled{opacity:.5}
 
+  /* downloads: transcript buttons + file chips */
+  #dlrow{display:none;gap:8px;justify-content:center;align-items:center;margin-top:6px;font-size:13px}
+  body.has-msgs #dlrow{display:flex}
+  #dlrow button{background:#fff;border:1px solid #d5dae1;border-radius:999px;padding:6px 12px;font-size:13px;color:#222}
+  #dlrow button:active{background:#eef1f5}
+  .files{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+  .msg a.file{display:flex;align-items:center;gap:8px;text-decoration:none;font-weight:500;background:#fff;color:#111;border:1px solid #d5dae1;border-radius:10px;padding:7px 9px;max-width:100%}
+  .msg a.file .ext{flex:0 0 auto;font-size:10px;font-weight:700;letter-spacing:.04em;background:#0b6bcb;color:#fff;border-radius:5px;padding:3px 5px}
+  .msg a.file .fn{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+  .msg a.thumb{display:block;border:1px solid #d5dae1;border-radius:10px;overflow:hidden;background:#fff;line-height:0}
+  .msg a.thumb img{width:100%;max-height:220px;object-fit:contain;display:block}
+  .msg a.file .dl{flex:0 0 auto;color:#0b6bcb;font-size:16px}
+
   /* conversation view */
   body.live #stage{flex:0 0 auto;justify-content:flex-start;padding:8px 0 4px;overflow:visible}
   body.live #orbwrap{width:min(46vw,190px);height:min(46vw,190px)}
@@ -70,6 +83,7 @@
     </button>
   </div>
   <div id="status" aria-live="polite"></div>
+  <div id="dlrow"><button id="dlmd" type="button">Download transcript</button><button id="dltxt" type="button" title="Plain text, links shown in parentheses">.txt</button></div>
   <section id="intro">
     <h2>CSUN Faculty Technology Center Assistant</h2>
     <p>Ask about Canvas and other teaching tools, get step-by-step help and links, or find the right FTC contact.</p>

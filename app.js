@@ -18,36 +18,66 @@ function showLive() {
 }
 
 // ---------- safe links ----------
-function safeHref(raw) {
+// Extra official/reputable hosts that may appear as written links, file chips and thumbnails (never opened automatically).
+const EXTRA_HOST_SUFFIXES = ["wikipedia.org", "wikimedia.org", "respondus.com", "instructure.com", "canvaslms.com", "zoom.us", "panopto.com", "v-cdn.net"];
+const hostMatches = (host, suf) => host === suf || host.endsWith("." + suf);
+function safeHref(raw, strict) {
   try {
     const u = new URL(raw);
-    if (u.protocol === "mailto:") return u.href;
+    if (u.protocol === "mailto:") return strict ? null : u.href;
     const host = u.hostname.toLowerCase();
-    // CSUN links only: the listed hosts plus any public *.csun.edu subdomain (search results can come from library, catalog, etc.)
-    if (u.protocol === "https:" && (ALLOWED_HOSTS.includes(host) || host.endsWith(".csun.edu"))) return u.href;
+    if (u.protocol !== "https:") return null;
+    // CSUN links: the listed hosts plus any public *.csun.edu subdomain (search results can come from library, catalog, etc.)
+    if (ALLOWED_HOSTS.includes(host) || host.endsWith(".csun.edu")) return u.href;
+    if (!strict && EXTRA_HOST_SUFFIXES.some((s) => hostMatches(host, s))) return u.href;
   } catch (e) {}
   return null;
 }
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 // Minimal markdown: [text](url) for allowed links only, **bold**, line breaks. Everything else is escaped text.
+const FILE_RE = /\.(pdf|docx?|pptx?|xlsx?|csv|zip|dmg|pkg|exe|msi|txt|rtf|odt|ods|odp|epub|mp3|mp4|m4a|mov|png|jpe?g|gif|webp)$/i;
+const IMG_RE = /\.(png|jpe?g|gif|webp)$/i;
+const isCsunHost = (h) => h === "csun.edu" || h.endsWith(".csun.edu");
+function fileNameOf(href) {
+  try { const u = new URL(href); const n = decodeURIComponent(u.pathname.split("/").pop() || ""); return n || null; } catch (e) { return null; }
+}
 export function renderMarkdown(src) {
   const parts = [];
+  const files = [];
   const re = /\[([^\]]+)\]\(([^)\s]+)\)/g;
   let last = 0, m;
   while ((m = re.exec(src))) {
     parts.push(inline(src.slice(last, m.index)));
     const href = safeHref(m[2]);
     parts.push(href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(m[1]) + "</a>" : esc(m[1]));
+    if (href && !href.startsWith("mailto:") && !files.some((f) => f.href === href)) {
+      const fname = fileNameOf(href);
+      let h = ""; try { h = new URL(href).hostname.toLowerCase(); } catch (e) {}
+      if (fname && FILE_RE.test(fname)) files.push({ href, fname, img: IMG_RE.test(fname), label: m[1] });
+      else if (!isCsunHost(h) && /download|installer/i.test(m[1])) files.push({ href, fname: m[1].slice(0, 60), label: m[1], noext: true }); // vendor download link without a file extension
+    }
     last = re.lastIndex;
   }
   parts.push(inline(src.slice(last)));
-  return parts.join("").replace(/\n/g, "<br>");
+  let html = parts.join("").replace(/\n/g, "<br>");
+  if (files.length) {
+    html += '<div class="files">' + files.map((f) => {
+      const ext = f.noext ? "GET" : (f.fname.split(".").pop() || "file").toUpperCase().slice(0, 4);
+      const thumb = f.img ? '<a class="thumb" href="' + esc(f.href) + '" target="_blank" rel="noopener noreferrer"><img src="' + esc(f.href) + '" alt="' + esc(f.label || f.fname) + '" referrerpolicy="no-referrer" onerror="this.closest(\'.thumb\').remove()"></a>' : "";
+      return thumb + '<a class="file" href="' + esc(f.href) + '" target="_blank" rel="noopener noreferrer" download>' +
+        '<span class="ext">' + esc(ext) + '</span><span class="fn">' + esc(f.img ? (f.label || f.fname) : f.fname) + '</span><span class="dl" aria-hidden="true">&#8681;</span></a>';
+    }).join("") + "</div>";
+  }
+  return html;
 }
 function inline(s) { return esc(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>"); }
 
 // ---------- transcript ----------
+const transcript = []; // {role, text, at}
 function addMsg(role, text) {
+  transcript.push({ role: role === "user" ? "user" : "agent", text, at: Date.now() });
+  document.body.classList.add("has-msgs");
   const d = document.createElement("div");
   d.className = "msg " + (role === "user" ? "user" : "agent");
   d.innerHTML = renderMarkdown(text);
@@ -56,13 +86,40 @@ function addMsg(role, text) {
   return d;
 }
 function addSys(text) {
+  transcript.push({ role: "note", text, at: Date.now() });
   const d = document.createElement("div");
   d.className = "sys"; d.textContent = text; logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
 }
 
+// ---------- transcript download (.md keeps links, .txt turns links into "text (url)") ----------
+function buildTranscript(kind) {
+  const stamp = new Date().toLocaleString();
+  const lines = [];
+  if (kind === "md") lines.push("# CSUN FTC Assistant (demo): conversation transcript", "", "_" + stamp + "_", "");
+  else lines.push("CSUN FTC Assistant (demo): conversation transcript", stamp, "");
+  for (const m of transcript) {
+    const who = m.role === "user" ? "You" : m.role === "agent" ? "Assistant" : "Note";
+    const body = kind === "md" ? m.text : m.text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => (u.startsWith("mailto:") ? t + " (" + u.slice(7) + ")" : t + " (" + u + ")")).replace(/\*\*([^*]+)\*\*/g, "$1");
+    lines.push(kind === "md" ? "**" + who + ":** " + body : who + ": " + body, "");
+  }
+  return lines.join("\n");
+}
+function downloadTranscript(kind) {
+  if (!transcript.length) return;
+  const blob = new Blob([buildTranscript(kind)], { type: kind === "md" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const d = new Date(), pad = (n) => String(n).padStart(2, "0");
+  link.href = url; link.download = "ftc-assistant-transcript-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + "." + kind;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+$("dlmd").addEventListener("click", () => downloadTranscript("md"));
+$("dltxt").addEventListener("click", () => downloadTranscript("txt"));
+
 // ---------- open_url client tool (allow-listed, https only) ----------
 function openUrl(params) {
-  const href = params && safeHref(String(params.url || ""));
+  const href = params && safeHref(String(params.url || ""), true);
   if (!href || href.startsWith("mailto:")) return "That link is not on the allowed CSUN list, so it was not opened.";
   const w = window.open(href, "_blank", "noopener,noreferrer");
   if (!w) return "The browser blocked the new tab. Tell the user to tap the link in the chat.";
@@ -156,7 +213,49 @@ async function askChip(q) {
   }, 25000);
 }
 chips.forEach((c) => c.addEventListener("click", () => askChip(c.textContent.trim())));
-async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } }
+async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } releaseMic(); }
+// Stop any microphone tracks still open (the SDK normally does this on endSession; this is a belt-and-braces check).
+const openStreams = new Set();
+(function trackMic() {
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) return;
+  const orig = md.getUserMedia.bind(md);
+  md.getUserMedia = async (c) => { const s = await orig(c); openStreams.add(s); return s; };
+})();
+function releaseMic() {
+  for (const s of openStreams) { try { s.getTracks().forEach((t) => { if (t.readyState === "live") t.stop(); }); } catch (e) {} }
+  openStreams.clear();
+}
+
+// ---------- end the call when the page goes away (phone sleeps, tab hidden, page closed) ----------
+const HIDE_GRACE_MS = 12000;
+let hideTimer = null, endedByHide = false;
+async function endForHide() {
+  clearTimeout(hideTimer); hideTimer = null;
+  if (!conv) { releaseMic(); return; }
+  endedByHide = true; pendingChip = null; clearTimeout(chipTimer);
+  await endCall();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    if (conv && !hideTimer) hideTimer = setTimeout(endForHide, HIDE_GRACE_MS);
+  } else {
+    clearTimeout(hideTimer); hideTimer = null;
+    if (endedByHide) { endedByHide = false; backToLanding(); }
+  }
+});
+window.addEventListener("pagehide", () => { endedByHide = !!conv; endForHide(); });
+document.addEventListener("freeze", () => { endedByHide = !!conv; endForHide(); });
+window.addEventListener("pageshow", (e) => { if (endedByHide || e.persisted) { endedByHide = false; if (!conv) backToLanding(); } });
+// Back to the "Tap to talk" start screen (the transcript is kept and can still be downloaded).
+function backToLanding() {
+  if (conv) return;
+  started = false;
+  document.body.classList.remove("live", "ended");
+  document.body.classList.add("landing");
+  statusEl.textContent = "";
+  callBtn.textContent = "Start call"; callBtn.classList.remove("live");
+}
 callBtn.addEventListener("click", () => { if (conv) endCall(); else { document.body.classList.remove("ended"); startCall(); } });
 
 async function sendText() {
