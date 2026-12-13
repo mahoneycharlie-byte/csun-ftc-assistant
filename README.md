@@ -8,4 +8,4 @@ A demo web page that hosts an AI voice and text assistant for the CSUN Faculty T
 - The agent id in index.html is public by design. No secrets are in this repo.
 - Links and contacts the assistant gives are unverified. Confirm with the FTC.
 
-Files: index.html (the page: animated orb, live transcript, text input, start/end call), app.js (uses the ElevenLabs JS SDK from esm.sh; open_url only opens CSUN links on an allow-list).
+Files: index.html (the page: landing screen with large orb, Tap to talk, intro and example questions; then live transcript, text input, end call), app.js (uses the ElevenLabs JS SDK from esm.sh; open_url only opens CSUN links on an allow-list).

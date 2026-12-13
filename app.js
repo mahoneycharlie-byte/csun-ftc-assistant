@@ -5,7 +5,17 @@ const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
 
 const $ = (id) => document.getElementById(id);
-const logEl = $("log"), statusEl = $("status"), textEl = $("text"), callBtn = $("call"), sendBtn = $("send"), canvas = $("orb");
+const logEl = $("log"), statusEl = $("status"), textEl = $("text"), callBtn = $("call"), sendBtn = $("send"), canvas = $("orb"), talkBtn = $("talk");
+const chips = Array.from(document.querySelectorAll(".chip"));
+
+// ---------- views: landing (orb + intro + chips) and live (small orb + transcript) ----------
+let started = false;
+function showLive() {
+  if (started) return;
+  started = true;
+  document.body.classList.remove("landing");
+  document.body.classList.add("live");
+}
 
 // ---------- safe links ----------
 function safeHref(raw) {
@@ -70,38 +80,69 @@ const baseOptions = () => ({
     if (role === "user" && lastTyped.text === message && Date.now() - lastTyped.at < 5000) return; // typed text already shown
     addMsg(role === "user" ? "user" : "agent", message);
   },
-  onModeChange: ({ mode: m }) => { mode = m; setStatus(); },
+  onModeChange: ({ mode: m }) => {
+    mode = m; setStatus();
+    if (pendingChip) {
+      if (m === "speaking") sawSpeaking = true;
+      else if (m === "listening" && sawSpeaking) setTimeout(sendPendingChip, 1200); // intro finished; the agent also ignores interruptions during its first message
+    }
+  },
   onStatusChange: ({ status: s }) => { status = s; setStatus(); },
-  onDisconnect: () => { conv = null; mode = "idle"; status = "disconnected"; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); setStatus(); },
+  onDisconnect: () => { conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
 function setStatus() {
   if (status === "connecting") statusEl.textContent = "Connecting…";
   else if (status === "connected") statusEl.textContent = conv && conv.type === "voice" ? (mode === "speaking" ? "Speaking…" : "Listening…") : "Chat connected";
-  else statusEl.textContent = "Tap Start call to talk, or type below";
+  else statusEl.textContent = started ? "Call ended. Tap Start call to talk again, or type below." : "";
 }
 
 async function startCall() {
-  callBtn.disabled = true;
+  callBtn.disabled = true; talkBtn.disabled = true;
+  showLive();
+  document.body.classList.remove("ended");
   try {
     status = "connecting"; setStatus();
     conv = await Conversation.startSession(baseOptions());
     callBtn.textContent = "End call"; callBtn.classList.add("live");
+    return true;
   } catch (e) {
     conv = null; status = "disconnected"; setStatus();
     addSys("Could not start the call. Check microphone permission, or type instead.");
+    pendingChip = null;
     console.warn(e);
-  } finally { callBtn.disabled = false; }
+    return false;
+  } finally { callBtn.disabled = false; talkBtn.disabled = false; }
 }
+talkBtn.addEventListener("click", () => startCall());
+
+// ---------- example chips: start a voice call, then send the question once the spoken intro is done ----------
+let pendingChip = null, sawSpeaking = false, chipTimer = null;
+function sendPendingChip() {
+  if (!pendingChip || !conv) return;
+  const q = pendingChip; pendingChip = null; clearTimeout(chipTimer);
+  lastTyped = { text: q, at: Date.now() };
+  addMsg("user", q);
+  try { conv.sendUserMessage(q); } catch (e) { console.warn(e); }
+}
+async function askChip(q) {
+  if (conv) return;
+  showLive();
+  pendingChip = q; sawSpeaking = false;
+  const ok = await startCall();
+  if (ok && pendingChip) chipTimer = setTimeout(sendPendingChip, 25000); // safety net if no speaking signal arrives
+}
+chips.forEach((c) => c.addEventListener("click", () => askChip(c.textContent.trim())));
 async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } }
-callBtn.addEventListener("click", () => (conv ? endCall() : startCall()));
+callBtn.addEventListener("click", () => { if (conv) endCall(); else { document.body.classList.remove("ended"); startCall(); } });
 
 async function sendText() {
   const t = textEl.value.trim();
   if (!t) return;
   textEl.value = "";
   lastTyped = { text: t, at: Date.now() };
+  showLive();
   addMsg("user", t);
   try {
     if (!conv) {
