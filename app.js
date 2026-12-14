@@ -1,8 +1,8 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213p";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213p";
-import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213p";
+import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213q";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213q";
+import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213q";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -854,3 +854,22 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 window.__ftc = { items: () => items, store, tabs, newChat, restoreChat, maybeResume, pauseForHide, get needsReconnect() { return needsReconnect; }, createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
+
+// Stale-cache guard: if an old cached index.html (with the old floating Stop pill) is paired with this script,
+// move the button into the top control row and drop the old floating styles. Also unregister any service worker (none is used).
+(function staleHtmlGuard() {
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
+  } catch (e) {}
+  const sb = document.getElementById("stopbtn"), dup = document.getElementById("duplex");
+  if (!sb || !dup || sb.parentElement === dup) return;
+  const hp = document.getElementById("hp");
+  if (hp && hp.nextSibling) dup.insertBefore(sb, hp.nextSibling); else dup.appendChild(sb);
+  sb.removeAttribute("style");
+  sb.textContent = "Stop";
+  sb.setAttribute("aria-label", "Stop the assistant talking");
+  sb.style.cssText = "position:static;transform:none;left:auto;bottom:auto;align-items:center;justify-content:center;min-width:76px;min-height:44px;padding:0 16px;background:#c62828;color:#fff;font-weight:700;font-size:15px;border-radius:22px;border:0";
+  const sync = () => { sb.style.display = document.body.classList.contains("botsay") && document.body.classList.contains("live") ? "inline-flex" : "none"; };
+  new MutationObserver(sync).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  sync();
+})();
