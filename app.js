@@ -1,8 +1,8 @@
 // CSUN FTC assistant embed page. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
-import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213q";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213q";
-import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213q";
+import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213r";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213r";
+import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213r";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
 const ALLOWED_HOSTS = ["csun.edu", "www.csun.edu", "canvas.csun.edu", "csun.hosted.panopto.com"];
@@ -641,26 +641,51 @@ async function askChip(q) {
 }
 chips.forEach((c) => c.addEventListener("click", () => askChip(c.textContent.trim())));
 async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } releaseMic(); }
-// Stop any microphone tracks still open (the SDK normally does this on endSession; this is a belt-and-braces check).
+// Microphone: acquire ONE MediaStream per page load and reuse it for every call, New chat and reconnect.
+// iOS Safari can ask again each time a site calls getUserMedia after its tracks were stopped, and the ElevenLabs SDK
+// calls getUserMedia on every startSession (a preliminary permission stream that it then stops, plus the real input)
+// and stops the tracks on endSession. So getUserMedia is wrapped: the real device is opened once, and every caller
+// (the SDK, the local level meter) gets a clone of that stream's track. Stopping a clone does not stop the original.
+// Between calls the original track is disabled (enabled = false) so it sends silence and the mic indicator can go off.
+// The original is stopped only when the page is really going away (pagehide, not a back/forward-cache store).
 const openStreams = new Set();
+let sharedMic = null, sharedMicPromise = null, micWanted = true;
+function sharedLive() { return !!sharedMic && sharedMic.getAudioTracks().some((t) => t.readyState === "live"); }
+function setSharedEnabled(on) { if (sharedMic) for (const t of sharedMic.getAudioTracks()) { try { t.enabled = on; } catch (e) {} } }
 (function trackMic() {
   const md = navigator.mediaDevices;
   if (!md || !md.getUserMedia) return;
   const orig = md.getUserMedia.bind(md);
   md.getUserMedia = async (c) => {
+    if (!c || !c.audio || c.video) { const s = await orig(c); openStreams.add(s); return s; }
     // ask for echo cancellation, noise suppression and auto gain so the assistant's own voice from the speaker is not picked up as the user
+    let cc = c;
     try {
-      if (c && c.audio) {
-        const a = (typeof c.audio === "object") ? { ...c.audio } : {};
-        a.echoCancellation = true; a.noiseSuppression = true; a.autoGainControl = true;
-        c = { ...c, audio: a };
-      }
+      const a = (typeof c.audio === "object") ? { ...c.audio } : {};
+      a.echoCancellation = true; a.noiseSuppression = true; a.autoGainControl = true;
+      cc = { ...c, audio: a };
     } catch (e) {}
-    const s = await orig(c); openStreams.add(s); return s; };
+    if (!sharedLive()) {
+      if (!sharedMicPromise) sharedMicPromise = orig(cc).then((s) => { sharedMic = s; sharedMicPromise = null; dlog("mic opened (once per page load)"); return s; }, (e) => { sharedMicPromise = null; throw e; });
+      await sharedMicPromise;
+    }
+    micWanted = true; setSharedEnabled(true); // a caller wants the mic again
+    let out;
+    try { out = new MediaStream(sharedMic.getAudioTracks().map((t) => t.clone())); }
+    catch (e) { out = sharedMic; }
+    openStreams.add(out);
+    return out;
+  };
 })();
 function releaseMic() {
-  for (const s of openStreams) { try { s.getTracks().forEach((t) => { if (t.readyState === "live") t.stop(); }); } catch (e) {} }
+  // keep the shared mic open for the next call; just stop the clones and disable the original
+  for (const s of openStreams) { if (s === sharedMic) continue; try { s.getTracks().forEach((t) => { if (t.readyState === "live") t.stop(); }); } catch (e) {} }
   openStreams.clear();
+  micWanted = false; setSharedEnabled(false);
+}
+function releaseMicFully() {
+  releaseMic();
+  if (sharedMic) { try { sharedMic.getTracks().forEach((t) => t.stop()); } catch (e) {} sharedMic = null; }
 }
 
 // ---------- tab hidden / app backgrounded / page closed ----------
@@ -700,7 +725,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("online", () => maybeResume());
 document.addEventListener("resume", () => maybeResume());
 // The page is really going away (close, reload, navigate): hang up so the mic and the line are released. The chat is already saved.
-window.addEventListener("pagehide", () => { if (conv) { endingForPageHide = true; endCall(); } else releaseMic(); });
+window.addEventListener("pagehide", (e) => { if (e.persisted) return; if (conv) { endingForPageHide = true; endCall(); } releaseMicFully(); });
 window.addEventListener("pageshow", (e) => { if (e.persisted) { hiddenNow = false; maybeResume(); } });
 window.addEventListener("storage", (e) => { if (e.key === "ftc_chat_v1" && e.newValue === null && items.length) onRemoteClear(); });
 // Back to the "Tap to talk" start screen (the transcript is kept and can still be downloaded).
