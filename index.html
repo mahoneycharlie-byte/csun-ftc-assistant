@@ -13,6 +13,10 @@
   body{display:flex;flex-direction:column;height:100dvh;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
   header{flex:0 0 auto;padding:8px 14px;border-bottom:1px solid var(--line);background:#f6f7f9}
   h1{font-size:16px;margin:0 0 2px}
+  /* business logo set in the Conviviate portal (Branding); hidden until one is loaded */
+  .brandline{display:flex;align-items:center;gap:10px}
+  #brandlogo{flex:0 0 auto;height:36px;width:auto;max-width:120px;object-fit:contain;border-radius:6px}
+  #brandlogo[hidden]{display:none}
   .note{font-size:12px;line-height:1.35;color:var(--muted);margin:0}
 
   /* orb stage: big and centered on the landing, smaller once a conversation is going */
@@ -133,8 +137,13 @@
 </head>
 <body class="landing">
 <header>
-  <h1>CSUN FTC Voice Assistant (demo)</h1>
-  <p class="note">Demo only: use made-up questions and no student information.</p>
+  <div class="brandline">
+    <img id="brandlogo" alt="CSUN Faculty Technology Center logo" hidden>
+    <div>
+      <h1>CSUN FTC Voice Assistant (demo)</h1>
+      <p class="note">Demo only: use made-up questions and no student information.</p>
+    </div>
+  </div>
   <div id="langhost" class="langrow"></div>
 </header>
 <div id="stage">
@@ -169,6 +178,24 @@
   <button id="call" type="button">Start call</button>
 </div>
 <footer id="smsfooter" style="flex:0 0 auto;text-align:center;font:11px system-ui,sans-serif;color:#6e7480;padding:2px 8px 3px"><a href="sms-terms.html#opt-in" style="color:#6e7480;text-decoration:none">Texting terms &amp; privacy</a></footer>
+<script src="widget-branding.js?v=20261215L1" defer></script>
+<script defer>
+  // Show the logo the owner saved in the Conviviate portal (Branding). Always asks the server on page load,
+  // so a replaced logo shows up on the next visit or refresh. If anything fails, the header stays as before.
+  window.addEventListener("DOMContentLoaded", function () {
+    var agentId = "agent_6601m9pts8mxf72t9c24gpbc22f5";
+    try { sessionStorage.removeItem("cvw-brand:" + agentId); } catch (e) {}
+    if (!window.WidgetBranding) return;
+    WidgetBranding.load({ agentId: agentId, supabaseUrl: "https://myuwdrmcxajodvrpwomc.supabase.co", publishableKey: "sb_publishable_XUjMAau-xaVI8Pauy-maEg_sWiVFmnC" }).then(function (b) {
+      var img = document.getElementById("brandlogo");
+      if (!img || !b || !b.logoUrl) return;
+      img.referrerPolicy = "no-referrer";
+      img.onerror = function () { img.hidden = true; };
+      img.src = b.logoUrl;
+      img.hidden = false;
+    });
+  });
+</script>
 <script type="module" src="app.js?v=20261214T2"></script>
 </body>
 </html>
