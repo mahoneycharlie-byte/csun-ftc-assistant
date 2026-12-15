@@ -119,6 +119,16 @@
   .langpick{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:inherit}
   .langpick select{font:inherit;color:inherit;background:transparent;border:1px solid rgba(128,128,128,.55);border-radius:999px;padding:3px 8px;min-height:28px;max-width:180px}
   .langpick select option{color:#111;background:#fff}
+  #undotoast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:80;display:none;align-items:center;gap:14px;background:#111;color:#fff;border-radius:10px;padding:8px 10px 8px 14px;font-size:14px;box-shadow:0 4px 18px rgba(0,0,0,.3)}
+  #undotoast.on{display:flex}
+  #undotoast button{background:transparent;color:#7fb3ff;font-weight:700;padding:4px 8px}
+  @media (max-width: 359px){ #bar{gap:6px;padding-left:6px;padding-right:6px} #bar button{padding-left:10px;padding-right:10px} #attach{width:36px;height:36px} #text{padding-left:9px;padding-right:9px} }
+  /* short screens: shrink the landing orb so the intro and all suggestion chips fit without being cut off */
+  @media (max-height: 860px){ body.landing #orbwrap{width:min(68vw,280px,27dvh);height:min(68vw,280px,27dvh)} body.landing #intro{margin-top:10px} body.landing #stage{justify-content:flex-start} }
+  @media (max-height: 780px){ body.landing #orbwrap{width:min(68vw,280px,22dvh);height:min(68vw,280px,22dvh)} body.landing #intro h2{font-size:26px;margin-bottom:6px} body.landing #intro p{margin-bottom:10px} }
+  @media (max-height: 660px){ body.landing #orbwrap{width:min(68vw,280px,19dvh);height:min(68vw,280px,19dvh)} }
+  @media (max-height: 780px){ body.landing #chips{gap:6px} body.landing .chip{padding-top:6px;padding-bottom:6px} body.landing #stage{padding-bottom:4px} }
+  @media (max-width: 359px) and (max-height: 780px){ body.landing #intro p{font-size:14px;line-height:1.35} body.landing #intro h2{font-size:23px} }
 </style>
 </head>
 <body class="landing">
@@ -137,7 +147,7 @@
   </div>
   <div id="status" aria-live="polite"></div>
   <div id="duplex"><button id="hp" type="button" aria-pressed="false"></button><button id="stopbtn" type="button" aria-label="Stop the assistant talking"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg><span>Stop</span></button><span id="lvl" title="What the page hears from your mic while the bot talks" aria-hidden="true"><i></i></span></div>
-  <div id="dlrow"><button id="dlbtn" type="button" title="Plain text, links shown in parentheses">Download transcript</button><button id="newchat" type="button" title="Clear this chat from this device">New chat</button></div>
+  <div id="dlrow"><button id="dlbtn" type="button" title="Plain text, links shown in parentheses">Download transcript</button><button id="newchat" type="button" title="Start a new chat">New chat</button></div>
   <section id="intro">
     <h2>CSUN Faculty Technology Center Assistant</h2>
     <p>Ask about Canvas and other teaching tools, get step-by-step help and links, or find the right FTC contact.</p>
@@ -156,9 +166,9 @@
   <input id="file" class="vh" type="file" multiple tabindex="-1" aria-hidden="true">
   <input id="text" type="text" placeholder="Type a message" autocomplete="off" enterkeyhint="send" aria-label="Message">
   <button id="send" type="button">Send</button>
-  <button id="call" type="button">End call</button>
+  <button id="call" type="button">Start call</button>
 </div>
 <footer id="smsfooter" style="flex:0 0 auto;text-align:center;font:11px system-ui,sans-serif;color:#6e7480;padding:2px 8px 3px"><a href="sms-terms.html#opt-in" style="color:#6e7480;text-decoration:none">Texting terms &amp; privacy</a></footer>
-<script type="module" src="app.js?v=20261214V1"></script>
+<script type="module" src="app.js?v=20261214T2"></script>
 </body>
 </html>

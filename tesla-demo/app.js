@@ -12,6 +12,45 @@ const ALLOWED_HOSTS = ["tesla.com", "www.tesla.com", "service.tesla.com", "shop.
 const $ = (id) => document.getElementById(id);
 const logEl = $("log"), statusEl = $("status"), textEl = $("text"), callBtn = $("call"), sendBtn = $("send"), canvas = $("orb"), talkBtn = $("talk");
 const chips = Array.from(document.querySelectorAll(".chip"));
+// Scroll the transcript to the newest message, but never leave a bubble sliced through its middle at the top
+// edge under the controls. If the top edge would cut through an item:
+//  - if that item and everything after it fit in the transcript area, scroll up so the item is fully shown;
+//  - otherwise add just enough room below the newest message and scroll on so the cut item is fully above the edge.
+let logBasePad = null, logSnapping = false;
+function scrollLog() {
+  if (logSnapping) return;
+  if (!logEl.clientHeight) return; // transcript not visible yet (restoring on the landing layout)
+  logSnapping = true;
+  try {
+    if (logBasePad === null) logBasePad = parseFloat(getComputedStyle(logEl).paddingBottom) || 0;
+    logEl.style.paddingBottom = logBasePad + "px";
+    logEl.scrollTop = logEl.scrollHeight;
+    for (let guard = 0; guard < 20 && logEl.scrollTop > 0; guard++) {
+      const edge = logEl.getBoundingClientRect().top + (logEl.clientTop || 0); // top of the scrollport
+      const kids = Array.from(logEl.children);
+      let ci = -1;
+      for (let k = 0; k < kids.length; k++) {
+        const r = kids[k].getBoundingClientRect();
+        if (r.top < edge - 0.5 && r.bottom > edge + 0.5) { ci = k; break; }
+        if (r.top >= edge - 0.5) break;
+      }
+      if (ci < 0) return;
+      const cr = kids[ci].getBoundingClientRect();
+      const last = kids[kids.length - 1].getBoundingClientRect();
+      const viewH = logEl.clientHeight - (parseFloat(getComputedStyle(logEl).paddingTop) || 0) - logBasePad;
+      if (last.bottom - cr.top <= viewH + 0.5) { // the cut item and all newer ones fit: reveal the cut item fully
+        logEl.scrollTop = Math.max(0, logEl.scrollTop - (edge - cr.top) - 1);
+        return;
+      }
+      if (cr.height >= viewH - 8) return; // one bubble taller than the transcript area: cannot avoid a cut
+      const before = logEl.scrollTop;
+      logEl.style.paddingBottom = ((parseFloat(logEl.style.paddingBottom) || logBasePad) + Math.ceil(cr.bottom - edge) + 2) + "px";
+      logEl.scrollTop = logEl.scrollHeight;
+      if (logEl.scrollTop <= before) return;
+    }
+  } finally { logSnapping = false; }
+}
+
 
 // ---------- views: landing (orb + intro + chips) and live (small orb + transcript) ----------
 let started = false;
@@ -101,21 +140,21 @@ function addMsg(role, text) {
   d.dir = "auto"; // Arabic/Persian bubbles read right-to-left
   d.innerHTML = renderMarkdown(text);
   logEl.appendChild(d);
-  logEl.scrollTop = logEl.scrollHeight;
+  scrollLog();
   return d;
 }
 function addSys(text) {
   transcript.push({ role: "note", text, at: Date.now() });
   const d = document.createElement("div");
-  d.className = "sys"; d.textContent = text; logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  d.className = "sys"; d.textContent = text; logEl.appendChild(d); scrollLog();
 }
 
 // ---------- transcript download (.md keeps links, .txt turns links into "text (url)") ----------
 function buildTranscript(kind) {
   const stamp = new Date().toLocaleString();
   const lines = [];
-  if (kind === "md") lines.push("# Tesla Support Assistant (unofficial concept demo): conversation transcript", "", "_" + stamp + "_", "");
-  else lines.push("Tesla Support Assistant (unofficial concept demo): conversation transcript", stamp, "");
+  if (kind === "md") lines.push("# Tesla Support Assistant (unofficial concept): conversation transcript", "", "_" + stamp + "_", "");
+  else lines.push("Tesla Support Assistant (unofficial concept): conversation transcript", stamp, "");
   for (const m of transcript) {
     const who = m.role === "user" ? "You" : m.role === "agent" ? "Assistant" : "Note";
     const body = kind === "md" ? m.text : m.text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => (u.startsWith("mailto:") ? t + " (" + u.slice(7) + ")" : t + " (" + u + ")")).replace(/\*\*([^*]+)\*\*/g, "$1");
@@ -125,6 +164,7 @@ function buildTranscript(kind) {
 }
 function downloadTranscript(kind) {
   if (!transcript.length) return;
+  kind = "txt"; // one Download transcript button: plain-text .txt, same as the CSUN page
   const blob = new Blob([buildTranscript(kind)], { type: kind === "md" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -133,8 +173,7 @@ function downloadTranscript(kind) {
   document.body.appendChild(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
-$("dlmd").addEventListener("click", () => downloadTranscript("md"));
-$("dltxt").addEventListener("click", () => downloadTranscript("txt"));
+
 
 // ---------- open_url client tool (allow-listed, https only) ----------
 function openUrl(params) {
@@ -171,7 +210,7 @@ async function addVideoCard(href, title) {
   d.className = "msg agent card videocard";
   d.innerHTML = videoCardHtml(v, info, title);
   wireVideo(d);
-  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  logEl.appendChild(d); scrollLog();
   return true;
 }
 function addCard(url, title, kind) {
@@ -186,7 +225,7 @@ function addCard(url, title, kind) {
   const d = document.createElement("div");
   d.className = "msg agent card";
   d.innerHTML = '<div class="files">' + cardHtml(href, title, kind) + "</div>";
-  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  logEl.appendChild(d); scrollLog();
   return true;
 }
 async function shareLink(params) {
@@ -223,7 +262,7 @@ async function createDocumentTool(params) {
   d.innerHTML = '<div class="doc"><div class="dhead"><span class="ext">' + esc(res.format.toUpperCase()) + '</span><div class="dt"><b>' + esc(res.title) + "</b><small>" + esc(meta) + '</small></div></div>' +
     '<pre class="dprev">' + esc(res.preview) + '</pre><div class="dbtns"><a class="dbtn primary" href="' + res.blobUrl + '" download="' + esc(res.fileName) + '">Download</a>' +
     (res.format === "md" ? "" : '<a class="dbtn" href="' + res.blobUrl + '" target="_blank" rel="noopener">Open</a>') + "</div></div>";
-  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  logEl.appendChild(d); scrollLog();
   return "The document was created and shown in the chat as a download. Just say you put it in the chat; do not say or write any address.";
 }
 async function generateImageTool(params) {
@@ -235,7 +274,7 @@ async function generateImageTool(params) {
   d.className = "msg agent card gencard";
   d.innerHTML = '<div class="gen"><a class="thumb" href="' + res.blobUrl + '" target="_blank" rel="noopener"><img src="' + res.blobUrl + '" alt="' + esc(res.alt) + '"></a>' +
     '<div class="dbtns"><a class="dbtn primary" href="' + res.blobUrl + '" download="tesla-support-image.jpg">Download image</a></div><small class="gnote">AI-generated illustration</small></div>';
-  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+  logEl.appendChild(d); scrollLog();
   return "The image was created and shown in the chat. Just say you put it in the chat. " + res.left + " more images allowed this session.";
 }
 const clientTools = { open_url: openUrl, share_link: shareLink, create_document: createDocumentTool, generate_image: generateImageTool };
@@ -468,7 +507,8 @@ function restoreChat() {
   for (const it of s.items) { items.push(it); seenIds.add(it.id); renderItem(it); }
   restoring = false;
   showLive();
-  addSys("Welcome back. Your chat is restored from this device (kept for 24 hours). Keep typing, or tap Start call to talk. New chat clears it. This is an unofficial demo.");
+  scrollLog();
+  addSys("Welcome back. Your earlier chat was restored from this device.");
   setStatus();
   return true;
 }
@@ -533,11 +573,19 @@ const baseOptions = () => ({
     const expected = suppressReconnect; suppressReconnect = false;
     if (!expected && !userEnded) { needsReconnect = { voice: wasVoice, why: pausedByHide ? "hidden" : endingForPageHide ? "pagehide" : "dropped" }; }
     userEnded = false; pausedByHide = false; endingForPageHide = false;
-    try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); restorePlayback("call ended"); micMuted = null; lastBotAudio = 0; lastAudioAt = 0; burstStart = 0; wasSpeaking = false; bargeUntil = 0; bargeUserMsg = false; sessionGated = FORCE_DUPLEX === "gated"; callStart = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+    try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking", "botsay"); restorePlayback("call ended"); micMuted = null; lastBotAudio = 0; lastAudioAt = 0; burstStart = 0; wasSpeaking = false; bargeUntil = 0; bargeUserMsg = false; sessionGated = FORCE_DUPLEX === "gated"; callStart = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
+// The button reads "End call" only while a voice call is active; otherwise "Start call"
+// (text chats, restored chats and ended calls). Previously it kept the markup's "End call" in text chats and after a reload.
+function syncCallBtn() {
+  const voice = !!conv && conv.type === "voice" && (status === "connected" || status === "connecting");
+  callBtn.textContent = voice ? "End call" : "Start call";
+  callBtn.classList.toggle("live", voice && status === "connected");
+}
 function setStatus() {
+  syncCallBtn();
   if (status === "connecting") statusEl.textContent = "Connecting…";
   else if (status === "connected") statusEl.textContent = conv && conv.type === "voice" ? (mode === "speaking" ? "Speaking…" : "Listening…") : "Chat connected";
   else statusEl.textContent = started ? "Not connected. Type to continue, or tap Start call to talk." : "";
@@ -714,11 +762,11 @@ function addAttachCard(file, kind) {
   let thumb = ""; if (kind === "image") { try { thumb = '<img class="athumb" alt="" src="' + URL.createObjectURL(file) + '">'; } catch (e) {} }
   const ext = kind === "image" ? "IMG" : ((file.name || "").split(".").pop() || "FILE").toUpperCase().slice(0, 4);
   d.innerHTML = thumb + '<div class="arow"><span class="aext">' + esc(ext) + '</span><div class="at"><b>' + esc(String(file.name || "file").slice(0, 80)) + '</b><small class="ast"></small></div></div>';
-  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight; document.body.classList.add("has-msgs");
+  logEl.appendChild(d); scrollLog(); document.body.classList.add("has-msgs");
   transcript.push({ role: "user", text: "[Attached file: " + (file.name || "file") + "]", at: Date.now() });
   logItem({ t: "attach", name: String(file.name || "file").slice(0, 80), kind });
   const st = d.querySelector(".ast");
-  const set = (s) => { st.textContent = s; logEl.scrollTop = logEl.scrollHeight; };
+  const set = (s) => { st.textContent = s; scrollLog(); };
   return { status: (s) => { d.classList.remove("failed"); set(s); }, fail: (s) => { d.classList.add("failed"); set(s); } };
 }
 let attaching = Promise.resolve();
@@ -749,7 +797,7 @@ async function attachOne(file) {
     card.status("Reading file…");
     const { text, truncated } = await extractText(file, kind, (s) => card.status(s));
     if (!text.trim()) return card.fail("I couldn't find any text in that file.");
-    if (looksLikeStudentRecords(text) && !window.confirm("This file looks like it may contain a VIN, payment details or other personal information. Please don't share those with this demo. Send it anyway?")) return card.fail("Not sent: it looked like it had personal details.");
+    if (looksLikeStudentRecords(text) && !window.confirm("This file looks like it may contain a VIN, payment details or other personal information. Please don't share those here. Send it anyway?")) return card.fail("Not sent: it looked like it had personal details.");
     const msg = framedText(file.name, text, truncated, question);
     sent(msg); conv.sendUserMessage(msg);
     card.status("Sent " + text.length.toLocaleString("en-US") + " characters" + (truncated ? " (shortened)" : ""));
@@ -769,7 +817,33 @@ document.addEventListener("drop", (e) => { if (hasFiles(e)) { e.preventDefault()
 window.__attach = { attachFiles, FORCE_LOCAL };
 
 const newBtn = document.getElementById("newchat");
-if (newBtn) newBtn.addEventListener("click", () => { if (items.length && !confirm("Clear this chat from this device?")) return; newChat(); });
+// New chat clears immediately (no confirm dialog); a small Undo toast offers the cleared chat back for 8 s.
+if (newBtn) newBtn.addEventListener("click", () => { const snap = items.length ? { items: items.map((i) => ({ ...i })), transcript: transcript.map((m) => ({ ...m })) } : null; Promise.resolve(newChat()).then(() => { if (snap) showUndo(snap); }); });
+let undoEl = null, undoTimer = 0, snapRef = null;
+function showUndo(snap) {
+  if (!undoEl) {
+    undoEl = document.createElement("div"); undoEl.id = "undotoast"; undoEl.setAttribute("role", "status");
+    undoEl.innerHTML = "<span>Chat cleared</span><button type=\"button\">Undo</button>";
+    undoEl.querySelector("button").addEventListener("click", () => { const s = snapRef; hideUndo(); undoClear(s); });
+    document.body.appendChild(undoEl);
+  }
+  snapRef = snap;
+  undoEl.classList.add("on");
+  clearTimeout(undoTimer); undoTimer = setTimeout(hideUndo, 8000);
+}
+function hideUndo() { clearTimeout(undoTimer); if (undoEl) undoEl.classList.remove("on"); snapRef = null; }
+function undoClear(snap) {
+  if (!snap || items.length) return;
+  restoring = true;
+  for (const it of snap.items) { items.push(it); seenIds.add(it.id); renderItem(it); }
+  restoring = false;
+  transcript.length = 0; for (const m of snap.transcript) transcript.push(m);
+  store.save(items);
+  showLive();
+  document.body.classList.add("has-msgs");
+  try { if (typeof scrollLog === "function") scrollLog(); else logEl.scrollTop = logEl.scrollHeight; } catch (e) { logEl.scrollTop = logEl.scrollHeight; }
+  setStatus();
+}
 restoreChat();
 
 // ---------- orb ----------
@@ -830,3 +904,34 @@ mountVoicePicker($("langhost"), { agentId: AGENT_ID, agentVoice: "cjVigY5qzO86Hu
   const ok = await startCall(); if (!ok) addSys("Voice could not restart. Tap Start call to continue.");
 });
 window.__ftc = { items: () => items, store, tabs, newChat, restoreChat, maybeResume, pauseForHide, get needsReconnect() { return needsReconnect; }, createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
+
+// The orb and stage animate for ~0.45 s after the view changes (landing -> live, Stop button appearing),
+// which changes the transcript height after the last scroll. Re-snap once the layout has settled.
+if (window.ResizeObserver) { let rt = 0; new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(scrollLog, 60); }).observe(logEl); }
+window.addEventListener("resize", () => setTimeout(scrollLog, 60));
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => scrollLog());
+
+// Stale-cache guard: an old cached index.html may still carry the floating Stop pill, the duplicate "New chat"
+// and the ".txt" button. Normalise the toolbar and move Stop into the top control row (same approach as the CSUN page).
+(function staleHtmlGuard() {
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
+  } catch (e) {}
+  const row = document.getElementById("dlrow");
+  if (row) {
+    const seen = new Set();
+    for (const b of Array.from(row.querySelectorAll("button"))) {
+      if (b.id === "dltxt") { b.remove(); continue; }
+      if (b.id === "dlmd") b.id = "dlbtn";
+      if (b.id === "newchat") { if (seen.has("newchat")) { b.remove(); continue; } seen.add("newchat"); }
+    }
+  }
+  { const dl = document.getElementById("dlbtn"); if (dl) dl.addEventListener("click", () => downloadTranscript("txt")); }
+  const sb = document.getElementById("stopbtn"), dup = document.getElementById("duplex");
+  if (sb && dup && sb.parentElement !== dup) {
+    const hp = document.getElementById("hp");
+    if (hp && hp.nextSibling) dup.insertBefore(sb, hp.nextSibling); else dup.appendChild(sb);
+    sb.textContent = "Stop";
+    sb.setAttribute("aria-label", "Stop the assistant talking");
+  }
+})();

@@ -564,11 +564,18 @@ const baseOptions = () => ({
     const expected = suppressReconnect; suppressReconnect = false;
     if (!expected && !userEnded) { needsReconnect = { voice: wasVoice, why: pausedByHide ? "hidden" : endingForPageHide ? "pagehide" : "dropped" }; }
     userEnded = false; pausedByHide = false; endingForPageHide = false;
-    try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking"); restorePlayback("call ended"); firstAudioSeen = false; firstGateStart = 0; micMuted = null; lastBotAudio = 0; lastAudioAt = 0; burstStart = 0; wasSpeaking = false; bargeUntil = 0; bargeUserMsg = false; sessionGated = FORCE_DUPLEX === "gated"; callStart = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
+    try { if (tap) tap.src.disconnect(); } catch (e) {} tap = null; vadSustained = 0; document.body.classList.remove("speaking", "botsay"); restorePlayback("call ended"); firstAudioSeen = false; firstGateStart = 0; micMuted = null; lastBotAudio = 0; lastAudioAt = 0; burstStart = 0; wasSpeaking = false; bargeUntil = 0; bargeUserMsg = false; sessionGated = FORCE_DUPLEX === "gated"; callStart = 0; conv = null; mode = "idle"; status = "disconnected"; pendingChip = null; callBtn.textContent = "Start call"; callBtn.classList.remove("live"); document.body.classList.add("ended"); setStatus(); },
   onError: (m) => { addSys("Connection problem. Please try again."); console.warn(m); },
 });
 
+// The button reads "End call" only while a voice call is active; otherwise "Start call" (text chats, restored chats, ended calls).
+function syncCallBtn() {
+  const voice = !!conv && conv.type === "voice" && (status === "connected" || status === "connecting");
+  callBtn.textContent = voice ? "End call" : "Start call";
+  callBtn.classList.toggle("live", voice && status === "connected");
+}
 function setStatus() {
+  syncCallBtn();
   if (status === "connecting") statusEl.textContent = "Connecting…";
   else if (status === "connected") statusEl.textContent = conv && conv.type === "voice" ? (mode === "speaking" ? "Speaking…" : "Listening…") : "Chat connected";
   else statusEl.textContent = started ? "Not connected. Type to continue, or tap Start call to talk." : "";
@@ -644,7 +651,7 @@ async function askChip(q) {
   lastBotAudio = Date.now(); syncMic();
 }
 chips.forEach((c) => c.addEventListener("click", () => askChip(c.textContent.trim())));
-async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } releaseMic(); }
+async function endCall() { if (conv) { try { await conv.endSession(); } catch (e) {} } releaseMicFully(); } // release the shared mic too, so iOS drops the recording indicator after the call
 // Microphone: acquire ONE MediaStream per page load and reuse it for every call, New chat and reconnect.
 // iOS Safari can ask again each time a site calls getUserMedia after its tracks were stopped, and the ElevenLabs SDK
 // calls getUserMedia on every startSession (a preliminary permission stream that it then stops, plus the real input)
@@ -841,7 +848,33 @@ document.addEventListener("drop", (e) => { if (hasFiles(e)) { e.preventDefault()
 window.__attach = { attachFiles, FORCE_LOCAL };
 
 const newBtn = document.getElementById("newchat");
-if (newBtn) newBtn.addEventListener("click", () => { if (items.length && !confirm("Clear this chat from this device?")) return; newChat(); });
+// New chat clears immediately (no confirm dialog); a small Undo toast offers the cleared chat back for 8 s.
+if (newBtn) newBtn.addEventListener("click", () => { const snap = items.length ? { items: items.map((i) => ({ ...i })), transcript: transcript.map((m) => ({ ...m })) } : null; Promise.resolve(newChat()).then(() => { if (snap) showUndo(snap); }); });
+let undoEl = null, undoTimer = 0, snapRef = null;
+function showUndo(snap) {
+  if (!undoEl) {
+    undoEl = document.createElement("div"); undoEl.id = "undotoast"; undoEl.setAttribute("role", "status");
+    undoEl.innerHTML = "<span>Chat cleared</span><button type=\"button\">Undo</button>";
+    undoEl.querySelector("button").addEventListener("click", () => { const s = snapRef; hideUndo(); undoClear(s); });
+    document.body.appendChild(undoEl);
+  }
+  snapRef = snap;
+  undoEl.classList.add("on");
+  clearTimeout(undoTimer); undoTimer = setTimeout(hideUndo, 8000);
+}
+function hideUndo() { clearTimeout(undoTimer); if (undoEl) undoEl.classList.remove("on"); snapRef = null; }
+function undoClear(snap) {
+  if (!snap || items.length) return;
+  restoring = true;
+  for (const it of snap.items) { items.push(it); seenIds.add(it.id); renderItem(it); }
+  restoring = false;
+  transcript.length = 0; for (const m of snap.transcript) transcript.push(m);
+  store.save(items);
+  showLive();
+  document.body.classList.add("has-msgs");
+  try { if (typeof scrollLog === "function") scrollLog(); else logEl.scrollTop = logEl.scrollHeight; } catch (e) { logEl.scrollTop = logEl.scrollHeight; }
+  setStatus();
+}
 restoreChat();
 
 // ---------- orb ----------

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Tesla Support Assistant: unofficial concept demo</title>
+<title>Tesla Support Assistant</title>
 <style>
   :root{--fg:#111;--muted:#555;--line:#e4e6ea;--bg:#fff;--accent:#0b6bcb}
   *{box-sizing:border-box}
@@ -30,7 +30,8 @@
   .chip{background:#fff;border:1px solid #d5dae1;border-radius:999px;padding:8px 13px;font-size:14px;color:#222;box-shadow:0 1px 2px rgba(0,0,0,.04)}
   .chip:active{background:#eef1f5}
 
-  #log{display:none;flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 14px;flex-direction:column;gap:8px;-webkit-overflow-scrolling:touch}
+  #log{display:none;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:10px 14px;flex-direction:column;gap:0;-webkit-overflow-scrolling:touch}
+  #log>*{flex-shrink:0}#log>*+*{margin-top:8px}
   .msg{max-width:88%;padding:8px 11px;border-radius:14px;font-size:15px;line-height:1.4;word-wrap:break-word;overflow-wrap:anywhere}
   .agent{align-self:flex-start;background:#eef1f5;border-bottom-left-radius:4px}
   .user{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
@@ -66,9 +67,10 @@
   #lvl.on{display:inline-block}
   #lvl i{display:block;height:100%;width:0;background:#9aa5b1;transition:width .05s linear}
   #lvl.hot i{background:#16a34a}
-  #stopbtn{display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(122px + env(safe-area-inset-bottom));z-index:60;background:#c62828;color:#fff;font-weight:700;font-size:17px;padding:14px 26px;border-radius:999px;border:0;box-shadow:0 4px 18px rgba(0,0,0,.35);touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;white-space:nowrap}
-  #stopbtn:active{transform:translateX(-50%) scale(.97)}
-  body.live.botsay #stopbtn{display:block}
+  /* Stop: small in-layout button in the top control row (never floats over the transcript); shown only while the assistant is speaking */
+  #stopbtn{display:none;align-items:center;justify-content:center;gap:6px;min-width:70px;min-height:32px;padding:4px 12px;background:#c62828;color:#fff;font-weight:700;font-size:13px;border:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;white-space:nowrap;position:static!important;transform:none!important}
+  #stopbtn:active{transform:scale(.96)!important}
+  body.live.botsay #stopbtn{display:inline-flex}
   #dlrow{display:none;gap:8px;justify-content:center;align-items:center;margin-top:6px;font-size:13px}
   body.has-msgs #dlrow{display:flex}
   #dlrow button{background:#fff;border:1px solid #d5dae1;border-radius:999px;padding:6px 12px;font-size:13px;color:#222}
@@ -105,7 +107,7 @@
 
   /* conversation view */
   body.live #stage{flex:0 0 auto;justify-content:flex-start;padding:8px 0 4px;overflow:visible}
-  body.live #orbwrap{width:min(46vw,190px);height:min(46vw,190px)}
+  body.live #orbwrap{width:min(46vw,190px,24dvh);height:min(46vw,190px,24dvh)}
   body.live #talk, body.live #intro{display:none}
   body.live #status{display:block}
   body.live #log{display:flex}
@@ -116,7 +118,7 @@
   :root{--fg:#f5f5f5;--muted:#9a9a9f;--line:#26262a;--bg:#000;--accent:#e31937}
   body{background:#000;color:var(--fg);font-family:"Helvetica Neue",system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:.01em}
   header{background:#000;border-bottom:1px solid var(--line);padding:10px 14px}
-  h1{font-size:15px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
+  h1{font-size:14px;font-weight:600;letter-spacing:.03em;text-transform:uppercase}
   h1::before{content:"";display:inline-block;width:18px;height:3px;background:var(--accent);margin-right:10px;vertical-align:middle}
   .note{color:var(--muted)}
   #stage{background:radial-gradient(ellipse at 50% 30%,#1a1a1d 0%,#000 70%)}
@@ -153,18 +155,33 @@
   .msg a.dbtn{background:#111113;color:#fff;border-color:#3a3a40;border-radius:4px}
   .msg a.dbtn.primary{background:#fff;color:#000;border-color:#fff}
   .msg .vmeta a.vopen{color:#ff6b7f}
-  #stopbtn{border-radius:4px;letter-spacing:.04em}
+  #stopbtn{border-radius:4px;letter-spacing:.04em;background:var(--accent)}
+  h1 .tag{display:inline-block;margin-left:6px;padding:2px 6px;border:1px solid #3a3a40;border-radius:3px;font-size:10px;font-weight:500;letter-spacing:.08em;color:#b5b5ba;text-transform:none;vertical-align:middle;white-space:nowrap}
+  h1{display:block}
+  /* keep the stage above the transcript so scrolled bubbles can never paint over the controls */
+  #stage{position:relative;z-index:1}
+  #log{position:relative;z-index:0}
   footer{flex:0 0 auto;text-align:center;font-size:11px;line-height:1.3;color:#77777c;padding:4px 10px calc(6px + env(safe-area-inset-bottom));background:#000;border-top:1px solid #151517}
   .langrow{display:flex;justify-content:center;margin-top:5px}
   .langpick{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:inherit}
   .langpick select{font:inherit;color:inherit;background:transparent;border:1px solid rgba(128,128,128,.55);border-radius:999px;padding:3px 8px;min-height:28px;max-width:180px}
   .langpick select option{color:#111;background:#fff}
+  #undotoast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:80;display:none;align-items:center;gap:14px;background:#1c1c20;color:#f5f5f5;border:1px solid #3a3a40;border-radius:6px;padding:8px 10px 8px 14px;font-size:14px;box-shadow:0 4px 18px rgba(0,0,0,.5)}
+  #undotoast.on{display:flex}
+  #undotoast button{background:transparent;color:#ff6b7f;font-weight:700;padding:4px 8px;border-radius:4px}
+  @media (max-width: 359px){ #bar{gap:6px;padding-left:6px;padding-right:6px} #bar button{padding-left:10px;padding-right:10px} #attach{width:36px;height:36px} #text{padding-left:9px;padding-right:9px} }
+  /* short screens: shrink the landing orb so the intro and all suggestion chips fit without being cut off */
+  @media (max-height: 860px){ body.landing #orbwrap{width:min(68vw,280px,27dvh);height:min(68vw,280px,27dvh)} body.landing #intro{margin-top:10px} body.landing #stage{justify-content:flex-start} }
+  @media (max-height: 780px){ body.landing #orbwrap{width:min(68vw,280px,22dvh);height:min(68vw,280px,22dvh)} body.landing #intro h2{font-size:26px;margin-bottom:6px} body.landing #intro p{margin-bottom:10px} }
+  @media (max-height: 660px){ body.landing #orbwrap{width:min(68vw,280px,19dvh);height:min(68vw,280px,19dvh)} }
+  @media (max-height: 780px){ body.landing #chips{gap:6px} body.landing .chip{padding-top:6px;padding-bottom:6px} body.landing #stage{padding-bottom:4px} }
+  @media (max-width: 359px) and (max-height: 780px){ body.landing #intro p{font-size:14px;line-height:1.35} body.landing #intro h2{font-size:23px} }
 </style>
 </head>
 <body class="landing">
 <header>
-  <h1>Tesla Support Assistant: unofficial concept demo</h1>
-  <p class="note">Independent demo. It can't see accounts, orders or vehicles. Don't share VINs, payment details or passwords.</p>
+  <h1>Tesla Support Assistant <span class="tag">Unofficial concept</span></h1>
+  <p class="note">Can't see accounts, orders or vehicles. Don't share VINs, payment details or passwords.</p>
   <div id="langhost" class="langrow"></div>
 </header>
 <div id="stage">
@@ -176,8 +193,8 @@
     </button>
   </div>
   <div id="status" aria-live="polite"></div>
-  <div id="duplex"><button id="hp" type="button" aria-pressed="false"></button><span id="lvl" title="What the page hears from your mic while the bot talks" aria-hidden="true"><i></i></span></div>
-  <div id="dlrow"><button id="dlmd" type="button">Download transcript</button><button id="newchat" type="button" title="Clear this chat from this device">New chat</button><button id="newchat" type="button" title="Clear this chat from this device">New chat</button><button id="dltxt" type="button" title="Plain text, links shown in parentheses">.txt</button></div>
+  <div id="duplex"><button id="hp" type="button" aria-pressed="false"></button><button id="stopbtn" type="button" aria-label="Stop the assistant talking"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg><span>Stop</span></button><span id="lvl" title="What the page hears from your mic while the bot talks" aria-hidden="true"><i></i></span></div>
+  <div id="dlrow"><button id="dlbtn" type="button" title="Plain text, links shown in parentheses">Download transcript</button><button id="newchat" type="button" title="Start a new chat">New chat</button></div>
   <section id="intro">
     <h2>Support, simplified.</h2>
     <p>Ask about charging, service, the app, delivery or Autopilot and FSD. For anything account-specific, use the Tesla app or tesla.com/support.</p>
@@ -190,16 +207,15 @@
   </section>
 </div>
 <div id="log" role="log" aria-live="polite"></div>
-<button id="stopbtn" type="button" aria-label="Stop talking and let me speak">Stop / Tap to interrupt</button>
-<div id="attnote">Images and PDFs are read by the assistant; other files are read in your browser. Please don't upload VINs, payment details, passwords or other personal information.</div>
+<div id="attnote">Images and PDFs you attach are read by the assistant; other files are read in your browser.</div>
 <div id="bar">
   <button id="attach" type="button" aria-label="Attach a file or photo" title="Attach a file or photo"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M16.5 6.5v9.2a4.5 4.5 0 0 1-9 0V6.2a3 3 0 0 1 6 0v9.1a1.5 1.5 0 0 1-3 0V7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <input id="file" class="vh" type="file" multiple tabindex="-1" aria-hidden="true">
   <input id="text" type="text" placeholder="Type a message" autocomplete="off" enterkeyhint="send" aria-label="Message">
   <button id="send" type="button">Send</button>
-  <button id="call" type="button">End call</button>
+  <button id="call" type="button">Start call</button>
 </div>
 <footer>Not affiliated with or endorsed by Tesla, Inc.</footer>
-<script type="module" src="app.js?v=20261214V1"></script>
+<script type="module" src="app.js?v=20261214T2"></script>
 </body>
 </html>
