@@ -115,12 +115,17 @@
   body.live #call{display:inline-block}
   body.live.ended #call{background:#111}
   #stopbtn{position:static!important;left:auto!important;bottom:auto!important;transform:none!important;z-index:auto!important}
+  .langrow{display:flex;justify-content:center;margin-top:5px}
+  .langpick{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:inherit}
+  .langpick select{font:inherit;color:inherit;background:transparent;border:1px solid rgba(128,128,128,.55);border-radius:999px;padding:3px 8px;min-height:28px;max-width:180px}
+  .langpick select option{color:#111;background:#fff}
 </style>
 </head>
 <body class="landing">
 <header>
   <h1>CSUN FTC Voice Assistant (demo)</h1>
   <p class="note">Demo only: use made-up questions and no student information.</p>
+  <div id="langhost" class="langrow"></div>
 </header>
 <div id="stage">
   <div id="orbwrap">
@@ -154,6 +159,6 @@
   <button id="call" type="button">End call</button>
 </div>
 <footer id="smsfooter" style="flex:0 0 auto;text-align:center;font:11px system-ui,sans-serif;color:#6e7480;padding:2px 8px 3px"><a href="sms-terms.html#opt-in" style="color:#6e7480;text-decoration:none">Texting terms &amp; privacy</a></footer>
-<script type="module" src="app.js?v=20261213r"></script>
+<script type="module" src="app.js?v=20261214L1"></script>
 </body>
 </html>

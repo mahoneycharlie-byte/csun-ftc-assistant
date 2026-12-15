@@ -2,6 +2,7 @@
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
 import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213t3";
 import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213t3";
+import { getLang, setLang, withLang, mountLangPicker, langLabel } from "./lang.js?v=20261214L1";
 import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213t3";
 
 const AGENT_ID = "agent_3001m9r6w9mefbn9k936yr44gqeq";
@@ -96,6 +97,7 @@ function addMsg(role, text) {
   document.body.classList.add("has-msgs");
   const d = document.createElement("div");
   d.className = "msg " + (role === "user" ? "user" : "agent");
+  d.dir = "auto"; // Arabic/Persian bubbles read right-to-left
   d.innerHTML = renderMarkdown(text);
   logEl.appendChild(d);
   logEl.scrollTop = logEl.scrollHeight;
@@ -550,7 +552,7 @@ async function startCall() {
     status = "connecting"; setStatus();
     let ov = nextOverrides; nextOverrides = null;
     if (!ov && hasHistory()) ov = { agent: { firstMessage: "" } }; // resuming: no second greeting
-    conv = await Conversation.startSession(ov ? { ...baseOptions(), overrides: ov } : baseOptions());
+    conv = await Conversation.startSession(withLang(ov ? { ...baseOptions(), overrides: ov } : baseOptions()));
     afterSessionStart(conv, startPending); startPending = null; setStatus();
     callBtn.textContent = "End call"; callBtn.classList.add("live");
     return true;
@@ -681,7 +683,7 @@ async function sendText() {
   try {
     if (!conv) {
       status = "connecting"; setStatus();
-      conv = await Conversation.startSession({ ...baseOptions(), textOnly: true, overrides: { agent: { firstMessage: "" } } });
+      conv = await Conversation.startSession(withLang({ ...baseOptions(), textOnly: true, overrides: { agent: { firstMessage: "" } } }));
       afterSessionStart(conv, t);
     }
     conv.sendUserMessage(t);
@@ -702,7 +704,7 @@ const attachBtn = $("attach"), fileInput = $("file");
 if (fileInput) fileInput.accept = ACCEPT;
 async function ensureSession() {
   if (conv) return true;
-  try { status = "connecting"; setStatus(); conv = await Conversation.startSession({ ...baseOptions(), textOnly: true, overrides: { agent: { firstMessage: "" } } }); afterSessionStart(conv, null); return true; }
+  try { status = "connecting"; setStatus(); conv = await Conversation.startSession(withLang({ ...baseOptions(), textOnly: true, overrides: { agent: { firstMessage: "" } } })); afterSessionStart(conv, null); return true; }
   catch (e) { conv = null; status = "disconnected"; setStatus(); addSys("Could not connect. Please try again."); console.warn(e); return false; }
 }
 function addAttachCard(file, kind) {
@@ -806,4 +808,14 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
+// ---------- language picker: applies to the next session; mid-chat it restarts the session (earlier messages are handed over as context) ----------
+mountLangPicker($("langhost"), async (v) => {
+  if (!conv) return;
+  const wasVoice = conv.type === "voice";
+  suppressReconnect = true; // expected disconnect, not a dropped connection
+  try { await conv.endSession(); } catch (e) {}
+  for (let i = 0; i < 40 && conv; i++) await new Promise((r) => setTimeout(r, 50));
+  addSys("Language: " + langLabel(v) + (v === "auto" ? " (the assistant follows the language you use)" : ""));
+  if (wasVoice) { const ok = await startCall(); if (!ok) addSys("Voice could not restart. Tap Start call to continue."); } // text sessions start on the next message
+});
 window.__ftc = { items: () => items, store, tabs, newChat, restoreChat, maybeResume, pauseForHide, get needsReconnect() { return needsReconnect; }, createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
