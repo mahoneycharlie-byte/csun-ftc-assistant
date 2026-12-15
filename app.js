@@ -3,6 +3,7 @@ import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
 import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213r";
 import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213r";
 import { getLang, setLang, withLang, mountLangPicker, langLabel } from "./lang.js?v=20261214L1";
+import { withVoice, mountVoicePicker, loadVoicePolicy, voiceLabel } from "./voice.js?v=20261214V1";
 import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213r";
 
 const AGENT_ID = "agent_6601m9pts8mxf72t9c24gpbc22f5";
@@ -585,7 +586,8 @@ async function startCall() {
     if (!ov && hasHistory()) ov = { agent: { firstMessage: "" } }; // resuming: no second greeting
     // no spoken greeting (resumed chat): nothing to wait for, so the mic is not held
     if (ov && ov.agent && ov.agent.firstMessage === "" && !startPending) firstAudioSeen = true;
-    conv = await Conversation.startSession(withLang(ov ? { ...baseOptions(), overrides: ov } : baseOptions()));
+    await loadVoicePolicy(); // owner's voice policy (cached 60 s, never blocks more than 2.5 s)
+    conv = await Conversation.startSession(withVoice(withLang(ov ? { ...baseOptions(), overrides: ov } : baseOptions())));
     firstGateStart = Date.now();
     afterSessionStart(conv, startPending); startPending = null; setStatus();
     callBtn.textContent = "End call"; callBtn.classList.add("live");
@@ -889,6 +891,15 @@ mountLangPicker($("langhost"), async (v) => {
   for (let i = 0; i < 40 && conv; i++) await new Promise((r) => setTimeout(r, 50));
   addSys("Language: " + langLabel(v) + (v === "auto" ? " (the assistant follows the language you use)" : ""));
   if (wasVoice) { const ok = await startCall(); if (!ok) addSys("Voice could not restart. Tap Start call to continue."); } // text sessions start on the next message
+});
+// ---------- voice picker (owner's voice policy decides which voices show; hidden when locked). Mid-call it restarts the call with context ----------
+mountVoicePicker($("langhost"), { agentId: AGENT_ID, agentVoice: "0fu7zwZRqi3Jt3n5a7ua", defaultLabel: "Charles (default)" }, async (v) => {
+  if (!conv || conv.type !== "voice") { addSys("Voice: " + voiceLabel(v) + " (used when you talk to the assistant)"); return; }
+  suppressReconnect = true; // expected disconnect, not a dropped connection
+  try { await conv.endSession(); } catch (e) {}
+  for (let i = 0; i < 40 && conv; i++) await new Promise((r) => setTimeout(r, 50));
+  addSys("Voice: " + voiceLabel(v));
+  const ok = await startCall(); if (!ok) addSys("Voice could not restart. Tap Start call to continue.");
 });
 window.__ftc = { items: () => items, store, tabs, newChat, restoreChat, maybeResume, pauseForHide, get needsReconnect() { return needsReconnect; }, createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };
 
