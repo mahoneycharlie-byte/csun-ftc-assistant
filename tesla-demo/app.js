@@ -1,8 +1,8 @@
 // Tesla Support Assistant (unofficial concept demo) embed page, adapted from the CSUN FTC assistant. No build step, no secrets: the agent is public.
 import { Conversation } from "https://esm.sh/@elevenlabs/client@1.42.0";
 import { ACCEPT, MAX_BYTES, classify, downscaleImage, extractText, looksLikeStudentRecords, framedText, framedNative } from "./attach.js?v=20261213t3";
-import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261213t3";
-import { getLang, setLang, withLang, mountLangPicker, langLabel } from "./lang.js?v=20261214L1";
+import { parseVideo, resolveVideo, videoCardHtml, wireVideo, generateImage, createDocument, IMAGE_LIMIT } from "./features.js?v=20261214T3";
+import { getLang, setLang, withLang, mountLangPicker, langLabel, languageNotice, voiceNotice } from "./lang.js?v=20261214T3";
 import { withVoice, mountVoicePicker, loadVoicePolicy, voiceLabel } from "./voice.js?v=20261214V1";
 import { ChatStore, buildResumeContext, TabSync, newId } from "./chat-persist.js?v=20261213t3";
 
@@ -891,16 +891,16 @@ mountLangPicker($("langhost"), async (v) => {
   suppressReconnect = true; // expected disconnect, not a dropped connection
   try { await conv.endSession(); } catch (e) {}
   for (let i = 0; i < 40 && conv; i++) await new Promise((r) => setTimeout(r, 50));
-  addSys("Language: " + langLabel(v) + (v === "auto" ? " (the assistant follows the language you use)" : ""));
+  addSys(languageNotice(v));
   if (wasVoice) { const ok = await startCall(); if (!ok) addSys("Voice could not restart. Tap Start call to continue."); } // text sessions start on the next message
 });
 // ---------- voice picker (owner's voice policy decides which voices show; hidden when locked). Mid-call it restarts the call with context ----------
 mountVoicePicker($("langhost"), { agentId: AGENT_ID, agentVoice: "cjVigY5qzO86Huf0OWal", defaultLabel: "Eric (default)" }, async (v) => {
-  if (!conv || conv.type !== "voice") { addSys("Voice: " + voiceLabel(v) + " (used when you talk to the assistant)"); return; }
+  if (!conv || conv.type !== "voice") { addSys(voiceNotice(voiceLabel(v), true)); return; }
   suppressReconnect = true; // expected disconnect, not a dropped connection
   try { await conv.endSession(); } catch (e) {}
   for (let i = 0; i < 40 && conv; i++) await new Promise((r) => setTimeout(r, 50));
-  addSys("Voice: " + voiceLabel(v));
+  addSys(voiceNotice(voiceLabel(v), false));
   const ok = await startCall(); if (!ok) addSys("Voice could not restart. Tap Start call to continue.");
 });
 window.__ftc = { items: () => items, store, tabs, newChat, restoreChat, maybeResume, pauseForHide, get needsReconnect() { return needsReconnect; }, createDocument, createDocumentTool, generateImageTool, shareLink, stripAddresses, addCard, shareLink, renderMarkdown, safeHref, get conv() { return conv; }, get mode() { return mode; }, get status() { return status; }, get level() { return level; } };

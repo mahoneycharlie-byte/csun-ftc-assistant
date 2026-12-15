@@ -136,7 +136,7 @@ async function buildPdf(title, blocks) {
   const tl = doc.splitTextToSize(title, maxW);
   tl.forEach((l) => { doc.text(l, M, y + 18); y += 26; });
   setFont(false); doc.setFontSize(10); doc.setTextColor(110, 110, 110);
-  doc.text("Prepared by the Tesla Support Assistant (unofficial demo)  |  " + today(), M, y + 4); y += 14;
+  doc.text("Prepared by the Tesla Support Assistant (unofficial concept)  |  " + today(), M, y + 4); y += 14;
   doc.setDrawColor(210, 214, 220); doc.line(M, y, W - M, y); y += 20;
   const layout = (runs, x0, fontSize, boldAll, firstPrefix) => {
     const lh = fontSize * 1.42; doc.setFontSize(fontSize);
@@ -166,7 +166,7 @@ async function buildPdf(title, blocks) {
     else { layout(b.runs, M, 11, false); y += 4; }
   }
   const pages = doc.getNumberOfPages();
-  for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFontSize(9); setFont(false); doc.setTextColor(140, 140, 140); doc.text("Prepared by the Tesla Support Assistant (unofficial demo)  |  Page " + i + " of " + pages, M, H - 30); }
+  for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFontSize(9); setFont(false); doc.setTextColor(140, 140, 140); doc.text("Prepared by the Tesla Support Assistant (unofficial concept)  |  Page " + i + " of " + pages, M, H - 30); }
   return { blob: doc.output("blob"), pages };
 }
 async function buildDocx(title, blocks) {
@@ -176,7 +176,7 @@ async function buildDocx(title, blocks) {
     : new D.TextRun({ text: r.t, bold: !!r.b || !!extra.bold, ...extra }));
   const kids = [
     new D.Paragraph({ heading: D.HeadingLevel.TITLE, children: [new D.TextRun({ text: title })] }),
-    new D.Paragraph({ spacing: { after: 240 }, children: [new D.TextRun({ text: "Prepared by the Tesla Support Assistant (unofficial demo)  |  " + today(), color: "6E6E6E", size: 18 })] }),
+    new D.Paragraph({ spacing: { after: 240 }, children: [new D.TextRun({ text: "Prepared by the Tesla Support Assistant (unofficial concept)  |  " + today(), color: "6E6E6E", size: 18 })] }),
   ];
   for (const b of blocks) {
     if (b.type === "h1") kids.push(new D.Paragraph({ heading: D.HeadingLevel.HEADING_1, children: mkRuns(b.runs) }));
@@ -188,11 +188,11 @@ async function buildDocx(title, blocks) {
     else if (b.type === "hr") kids.push(new D.Paragraph({ border: { bottom: { color: "D2D6DC", space: 1, style: D.BorderStyle.SINGLE, size: 6 } }, children: [] }));
     else kids.push(new D.Paragraph({ spacing: { after: 120 }, children: mkRuns(b.runs) }));
   }
-  const doc = new D.Document({ creator: "Tesla Support Assistant (unofficial demo)", title, sections: [{ children: kids }] });
+  const doc = new D.Document({ creator: "Tesla Support Assistant (unofficial concept)", title, sections: [{ children: kids }] });
   return { blob: await D.Packer.toBlob(doc) };
 }
 function buildMd(title, md) {
-  return { blob: new Blob(["# " + title + "\n\n_Prepared by the Tesla Support Assistant (unofficial demo) | " + today() + "_\n\n" + md + "\n"], { type: "text/markdown;charset=utf-8" }) };
+  return { blob: new Blob(["# " + title + "\n\n_Prepared by the Tesla Support Assistant (unofficial concept) | " + today() + "_\n\n" + md + "\n"], { type: "text/markdown;charset=utf-8" }) };
 }
 export async function createDocument({ title, format, content }) {
   title = String(title || "Handout").replace(/[\r\n]+/g, " ").slice(0, 120);
